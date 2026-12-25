@@ -217,6 +217,12 @@ def catch_probability(current_hp: int, max_hp: int, ball_key: str) -> float:
 
 
 # Classic Kanto Gym Leaders (in order)
+OAK_SPRITE = "https://play.pokemonshowdown.com/sprites/trainers/oak.png"
+PLAYER_SPRITES = {
+    "boy": "https://play.pokemonshowdown.com/sprites/trainers/red.png",
+    "girl": "https://play.pokemonshowdown.com/sprites/trainers/leaf.png",
+}
+
 KANTO_GYMS = [
     {
         "name": "Brock",

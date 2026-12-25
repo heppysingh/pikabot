@@ -75,12 +75,16 @@ def _fetch_url_path(url: str) -> str | None:
     return None
 
 
-def build_battle_image(p1_mon: dict, p2_mon: dict, trainer_sprite_url: str | None = None) -> io.BytesIO | None:
+def build_battle_image(
+    p1_mon: dict,
+    p2_mon: dict,
+    trainer_sprite_url: str | None = None,
+    player_sprite_url: str | None = None,
+) -> io.BytesIO | None:
     """
     Create a single classic Pokemon battle scene PNG:
-    - p1_mon (bottom-left, back sprite)
-    - p2_mon (top-right, front sprite)
-    - optional trainer_sprite_url (top-right beside p2_mon for Gym Leaders / Elite 4)
+    - p1_mon (bottom-left, back sprite) + optional player_sprite_url beside it
+    - p2_mon (top-right, front sprite) + optional trainer_sprite_url beside it
     """
     w, h = 420, 220
     canvas = Image.new("RGBA", (w, h), (135, 206, 235, 255))
@@ -93,22 +97,29 @@ def build_battle_image(p1_mon: dict, p2_mon: dict, trainer_sprite_url: str | Non
 
     # Battle platforms (ellipses)
     draw.ellipse([220, 96, 405, 138], fill=(168, 214, 132, 255), outline=(92, 138, 72, 255), width=2)
-    draw.ellipse([25, 170, 195, 214], fill=(150, 204, 118, 255), outline=(82, 128, 64, 255), width=2)
+    draw.ellipse([15, 170, 210, 214], fill=(150, 204, 118, 255), outline=(82, 128, 64, 255), width=2)
 
     # Fetch sprites in parallel (cached locally)
-    with ThreadPoolExecutor(max_workers=3) as ex:
+    with ThreadPoolExecutor(max_workers=4) as ex:
         f1 = ex.submit(_fetch_sprite_path, p1_mon["pokemon_id"], True, bool(p1_mon.get("is_shiny")))
         f2 = ex.submit(_fetch_sprite_path, p2_mon["pokemon_id"], False, bool(p2_mon.get("is_shiny")))
         ft = ex.submit(_fetch_url_path, trainer_sprite_url) if trainer_sprite_url else None
+        fp = ex.submit(_fetch_url_path, player_sprite_url) if player_sprite_url else None
         path1, path2 = f1.result(), f2.result()
         patht = ft.result() if ft else None
+        pathp = fp.result() if fp else None
 
     if patht:
         _paste_scaled(canvas, patht, center_x=378, bottom_y=124, target_size=90)
         _paste_scaled(canvas, path2, center_x=290, bottom_y=124, target_size=108)
     else:
         _paste_scaled(canvas, path2, center_x=315, bottom_y=124, target_size=112)
-    _paste_scaled(canvas, path1, center_x=110, bottom_y=200, target_size=124)
+
+    if pathp:
+        _paste_scaled(canvas, pathp, center_x=52, bottom_y=204, target_size=92)
+        _paste_scaled(canvas, path1, center_x=136, bottom_y=200, target_size=116)
+    else:
+        _paste_scaled(canvas, path1, center_x=110, bottom_y=200, target_size=124)
 
     buf = io.BytesIO()
     canvas.save(buf, format="PNG")

@@ -99,6 +99,7 @@ def update_battle_scene(chat_id: int, message_id: int, battle: dict, text: str, 
             m1,
             m2,
             trainer_sprite_url=battle.get("trainer_sprite"),
+            player_sprite_url=battle.get("player_sprite"),
         )
         if img_buf:
             media = {
@@ -461,16 +462,91 @@ def calc_move_damage(attacker: dict, defender: dict, move: dict) -> tuple[int, b
 # ---------- Command Handlers ----------
 
 def handle_start(chat_id: int, user: dict, reply_to: int):
-    got = ensure_starter(chat_id, user, reply_to=reply_to)
-    if got:
-        return
+    db.upsert_player(user["id"], user.get("username", ""), user.get("first_name", ""))
     count = db.player_count_pokemon(user["id"])
-    send_message(
-        chat_id,
-        f"Welcome back, <b>{user_label(user)}</b>! You have <b>{count}</b> Pokémon.\n"
-        f"Use /team to view your team or /help for commands.",
-        reply_to=reply_to,
+    if count > 0:
+        send_message(
+            chat_id,
+            f"Welcome back, <b>{user_label(user)}</b>! You have <b>{count}</b> Pokémon.\n"
+            f"Use /team to view your team or /help for commands.",
+            reply_to=reply_to,
+        )
+        return
+
+    kb = {
+        "inline_keyboard": [
+            [
+                {"text": "👦 Boy", "callback_data": f"oak_g:{user['id']}:boy"},
+                {"text": "👧 Girl", "callback_data": f"oak_g:{user['id']}:girl"},
+            ]
+        ]
+    }
+    res = tg(
+        "sendPhoto",
+        {
+            "chat_id": chat_id,
+            "photo": game_data.OAK_SPRITE,
+            "caption": (
+                f"<b>Professor Oak</b>:\n"
+                f"\"Hello there, <b>{user_label(user)}</b>! Welcome to the world of Pokémon!\n"
+                f"First, tell me... are you a boy or a girl?\""
+            ),
+            "parse_mode": "HTML",
+            "reply_to_message_id": reply_to,
+            "reply_markup": kb,
+        },
     )
+    if not res.get("ok"):
+        send_message(
+            chat_id,
+            f"<b>Professor Oak</b>: \"Hello <b>{user_label(user)}</b>! Are you a boy or a girl?\"",
+            reply_to=reply_to,
+            reply_markup=kb,
+        )
+
+
+def handle_pokedex(chat_id: int, args: str, reply_to: int):
+    query = args.strip().lstrip("#").lower()
+    if not query:
+        send_message(chat_id, "Usage: <code>/pokedex &lt;name or #id&gt;</code> (e.g. <code>/pokedex pikachu</code> or <code>/pokedex 25</code>)", reply_to=reply_to)
+        return
+
+    info = None
+    if query.isdigit():
+        pid = int(query)
+        if 1 <= pid <= 1025:
+            info = pokedex.get_pokemon(pid)
+    else:
+        try:
+            resp = _get_session().get(f"https://pokeapi.co/api/v2/pokemon/{query}", timeout=8)
+            if resp.status_code == 200:
+                d = resp.json()
+                info = pokedex.get_pokemon(d["id"])
+        except requests.RequestException:
+            pass
+
+    if not info:
+        send_message(chat_id, f"❌ Pokémon <b>{html.escape(args.strip())}</b> not found.", reply_to=reply_to)
+        return
+
+    types_str = " / ".join(t.capitalize() for t in info.get("types", ["normal"]))
+    evo_line = ""
+    evo = game_data.EVOLUTIONS.get(info["id"])
+    if evo:
+        evo_info = pokedex.get_pokemon(evo[1])
+        evo_line = f"\nEvolves into: <b>{evo_info['name']}</b> at Lv.{evo[0]}"
+    trade_evo = game_data.TRADE_EVOLUTIONS.get(info["id"])
+    if trade_evo:
+        te_info = pokedex.get_pokemon(trade_evo)
+        evo_line += f"\nTrade Evolution: <b>{te_info['name']}</b>"
+
+    caption = (
+        f"📖 <b>#{info['id']:03d} {html.escape(info['name'])}</b>\n"
+        f"Type: <b>{types_str}</b>\n"
+        f"Base Stats: HP <b>{info['hp']}</b> | ATK <b>{info['atk']}</b> | DEF <b>{info['def']}</b> | SPD <b>{info['spd']}</b>"
+        f"{evo_line}"
+    )
+    send_sprite(chat_id, info["id"], caption, reply_to=reply_to)
 
 
 def _normalize_name(name: str) -> str:
@@ -728,10 +804,12 @@ def handle_wild(chat_id: int, user: dict, reply_to: int):
     }
 
     bid = uuid.uuid4().hex[:8]
+    player_sprite = game_data.PLAYER_SPRITES.get(db.get_gender(user["id"]))
     battle = {
         "id": bid,
         "chat_id": chat_id,
         "is_wild": True,
+        "player_sprite": player_sprite,
         "p1": {"id": user["id"], "name": user_label(user), "team": t1, "active_idx": 0},
         "p2": {"id": 0, "name": f"Wild {wild_mon['name']}", "team": [wild_mon], "active_idx": 0},
         "turn": "p1",
@@ -742,7 +820,7 @@ def handle_wild(chat_id: int, user: dict, reply_to: int):
     shiny_tag = " ✨" if is_shiny else ""
     text, kb = render_battle(battle, log=f"A wild {wild_mon['name']}{shiny_tag} (Lv.{wild_level}) appeared!")
     try:
-        img_buf = battle_image.build_battle_image(t1[0], wild_mon)
+        img_buf = battle_image.build_battle_image(t1[0], wild_mon, player_sprite_url=player_sprite)
         if img_buf:
             res = tg(
                 "sendPhoto",
@@ -789,9 +867,13 @@ def handle_duel(chat_id: int, user: dict, message: dict):
 
     bid = uuid.uuid4().hex[:8]
     first_turn = "p1" if t1[0]["spd"] >= t2[0]["spd"] else "p2"
+    player_sprite = game_data.PLAYER_SPRITES.get(db.get_gender(user["id"]))
+    opp_sprite = game_data.PLAYER_SPRITES.get(db.get_gender(opponent["id"]))
     battle = {
         "id": bid,
         "chat_id": chat_id,
+        "player_sprite": player_sprite,
+        "trainer_sprite": opp_sprite,
         "p1": {"id": user["id"], "name": user_label(user), "team": t1, "active_idx": 0},
         "p2": {"id": opponent["id"], "name": user_label(opponent), "team": t2, "active_idx": 0},
         "turn": first_turn,
@@ -801,7 +883,7 @@ def handle_duel(chat_id: int, user: dict, message: dict):
 
     text, kb = render_battle(battle, log="Battle started!")
     try:
-        img_buf = battle_image.build_battle_image(t1[0], t2[0])
+        img_buf = battle_image.build_battle_image(t1[0], t2[0], trainer_sprite_url=opp_sprite, player_sprite_url=player_sprite)
         if img_buf:
             res = tg(
                 "sendPhoto",
@@ -992,6 +1074,7 @@ def _start_npc_battle(chat_id: int, user: dict, reply_to: int, npc: dict, mode: 
         return
     t2 = _build_npc_team(npc["team"])
     bid = uuid.uuid4().hex[:8]
+    player_sprite = game_data.PLAYER_SPRITES.get(db.get_gender(user["id"]))
     battle = {
         "id": bid,
         "chat_id": chat_id,
@@ -1000,6 +1083,7 @@ def _start_npc_battle(chat_id: int, user: dict, reply_to: int, npc: dict, mode: 
         "npc_idx": idx,
         "npc": npc,
         "trainer_sprite": npc.get("sprite"),
+        "player_sprite": player_sprite,
         "p1": {"id": user["id"], "name": user_label(user), "team": t1, "active_idx": 0},
         "p2": {"id": 0, "name": npc["name"], "team": t2, "active_idx": 0},
         "turn": "p1",
@@ -1009,7 +1093,12 @@ def _start_npc_battle(chat_id: int, user: dict, reply_to: int, npc: dict, mode: 
     header = f"🏟️ <b>{npc['name']}</b>: \"{npc['intro']}\""
     text, kb = render_battle(battle, log=header)
     try:
-        img_buf = battle_image.build_battle_image(t1[0], t2[0], trainer_sprite_url=npc.get("sprite"))
+        img_buf = battle_image.build_battle_image(
+            t1[0],
+            t2[0],
+            trainer_sprite_url=npc.get("sprite"),
+            player_sprite_url=player_sprite,
+        )
         if img_buf:
             res = tg(
                 "sendPhoto",
@@ -1157,6 +1246,28 @@ def handle_callback(cb: dict):
         return
     chat_id = msg["chat"]["id"]
     message_id = msg["message_id"]
+
+    # Professor Oak gender selection
+    if data.startswith("oak_g:"):
+        _, owner_id, gender = data.split(":")
+        if user["id"] != int(owner_id):
+            answer_callback(cb_id, "This onboarding is for another trainer!", show_alert=True)
+            return
+        db.set_gender(user["id"], gender)
+        answer_callback(cb_id, f"Selected {gender.capitalize()}!")
+        buttons = [
+            [{"text": f"{s['name']} ({s['type']})", "callback_data": f"starter:{user['id']}:{s['id']}"}]
+            for s in config.STARTERS
+        ]
+        edit_message(
+            chat_id,
+            message_id,
+            f"<b>Professor Oak</b>:\n"
+            f"\"Wonderful! Now, <b>{user_label(user)}</b>, which starter Pokémon would you like to choose?\"",
+            reply_markup={"inline_keyboard": buttons},
+            is_photo=bool(msg.get("photo")),
+        )
+        return
 
     # Starter selection
     if data.startswith("starter:"):
@@ -1617,6 +1728,9 @@ def process_message(message: dict):
         elif cmd == "/badges":
             send_action(chat_id, "typing")
             handle_badges(chat_id, user, reply_to)
+        elif cmd == "/pokedex":
+            send_action(chat_id, "upload_photo")
+            handle_pokedex(chat_id, args, reply_to)
         elif cmd == "/trade":
             send_action(chat_id, "typing")
             handle_trade(chat_id, user, args, message)
@@ -1662,6 +1776,7 @@ def register_commands():
         {"command": "gym", "description": "Challenge the next Kanto Gym Leader"},
         {"command": "elite", "description": "Challenge the Kanto Elite Four"},
         {"command": "badges", "description": "View your earned Kanto badges"},
+        {"command": "pokedex", "description": "Look up a Pokémon sprite and stats"},
         {"command": "trade", "description": "Reply to a trainer to trade Pokémon"},
         {"command": "leaderboard", "description": "Top trainers by wins & caught"},
         {"command": "help", "description": "Show command list"},

@@ -80,6 +80,8 @@ def init_db():
             c.execute("ALTER TABLE players ADD COLUMN gym_progress INTEGER DEFAULT 0")
         if "elite_progress" not in pcols:
             c.execute("ALTER TABLE players ADD COLUMN elite_progress INTEGER DEFAULT 0")
+        if "gender" not in pcols:
+            c.execute("ALTER TABLE players ADD COLUMN gender TEXT DEFAULT 'boy'")
         c.commit()
 
 
@@ -307,6 +309,20 @@ def update_pokemon_progress(
                 caught_id,
             ),
         )
+        c.commit()
+
+
+def get_gender(user_id: int) -> str:
+    with _conn() as c:
+        row = c.execute("SELECT gender FROM players WHERE user_id = ?", (user_id,)).fetchone()
+        return row["gender"] if row and row["gender"] in ("boy", "girl") else "boy"
+
+
+def set_gender(user_id: int, gender: str):
+    if gender not in ("boy", "girl"):
+        return
+    with _conn() as c:
+        c.execute("UPDATE players SET gender = ? WHERE user_id = ?", (gender, user_id))
         c.commit()
 
 
