@@ -506,9 +506,17 @@ def handle_start(chat_id: int, user: dict, reply_to: int):
 
 
 def handle_pokedex(chat_id: int, args: str, reply_to: int):
-    query = args.strip().lstrip("#").lower()
+    raw = args.strip().lower()
+    if not raw:
+        send_message(chat_id, "Usage: <code>/pokedex [shiny] &lt;name or #id&gt;</code> (e.g. <code>/pokedex pikachu</code> or <code>/pokedex shiny charizard</code>)", reply_to=reply_to)
+        return
+
+    tokens = raw.split()
+    is_shiny = "shiny" in tokens
+    tokens = [t for t in tokens if t != "shiny"]
+    query = "-".join(tokens).lstrip("#")
     if not query:
-        send_message(chat_id, "Usage: <code>/pokedex &lt;name or #id&gt;</code> (e.g. <code>/pokedex pikachu</code> or <code>/pokedex 25</code>)", reply_to=reply_to)
+        send_message(chat_id, "Usage: <code>/pokedex [shiny] &lt;name or #id&gt;</code>", reply_to=reply_to)
         return
 
     info = None
@@ -540,13 +548,14 @@ def handle_pokedex(chat_id: int, args: str, reply_to: int):
         te_info = pokedex.get_pokemon(trade_evo)
         evo_line += f"\nTrade Evolution: <b>{te_info['name']}</b>"
 
+    shiny_tag = " ✨ <b>SHINY</b>" if is_shiny else ""
     caption = (
-        f"📖 <b>#{info['id']:03d} {html.escape(info['name'])}</b>\n"
+        f"📖 <b>#{info['id']:03d} {html.escape(info['name'])}</b>{shiny_tag}\n"
         f"Type: <b>{types_str}</b>\n"
         f"Base Stats: HP <b>{info['hp']}</b> | ATK <b>{info['atk']}</b> | DEF <b>{info['def']}</b> | SPD <b>{info['spd']}</b>"
         f"{evo_line}"
     )
-    send_sprite(chat_id, info["id"], caption, reply_to=reply_to)
+    send_sprite(chat_id, info["id"], caption, is_shiny=is_shiny, reply_to=reply_to)
 
 
 def _normalize_name(name: str) -> str:
