@@ -495,19 +495,32 @@ def handle_catch(chat_id: int, user: dict, args: str, reply_to: int):
 
     db.clear_spawn(chat_id)
     base = pokedex.get_pokemon(spawn["pokemon_id"])
-    stats = pokedex.calc_stats(base, spawn["level"])
+
+    # Scale caught level to 4-5 levels below the average level of the player's current gym
+    prog = db.get_progress(user["id"])
+    if prog["gym"] < len(game_data.KANTO_GYMS):
+        gym_team = game_data.KANTO_GYMS[prog["gym"]]["team"]
+        avg_lvl = sum(lvl for _, _, lvl in gym_team) / len(gym_team)
+    elif prog["elite"] < len(game_data.KANTO_ELITE_FOUR):
+        e4_team = game_data.KANTO_ELITE_FOUR[prog["elite"]]["team"]
+        avg_lvl = sum(lvl for _, _, lvl in e4_team) / len(e4_team)
+    else:
+        avg_lvl = spawn["level"] + 5
+    catch_level = max(2, round(avg_lvl - random.randint(4, 5)))
+
+    stats = pokedex.calc_stats(base, catch_level)
     caught_id = db.add_caught(
         user["id"],
         spawn["pokemon_id"],
         spawn["name"],
-        spawn["level"],
+        catch_level,
         stats,
         is_shiny=bool(spawn["is_shiny"]),
     )
     shiny_tag = " ✨ <b>SHINY</b>" if spawn["is_shiny"] else ""
     send_message(
         chat_id,
-        f"🎉 Congratulations <b>{user_label(user)}</b>! You caught a Lv.{spawn['level']} "
+        f"🎉 Congratulations <b>{user_label(user)}</b>! You caught a Lv.{catch_level} "
         f"{shiny_tag} <b>{spawn['name']}</b>! (Box ID: <code>#{caught_id}</code>)",
         reply_to=reply_to,
     )
