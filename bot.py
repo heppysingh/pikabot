@@ -1,0 +1,674 @@
+import html
+import json
+import random
+import threading
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+import requests
+
+import config
+import db
+import pokedex
+
+API_BASE = f"https://api.telegram.org/bot{config.BOT_TOKEN}"
+_thread_local = threading.local()
+
+
+def _get_session() -> requests.Session:
+    if not hasattr(_thread_local, "session"):
+        _thread_local.session = requests.Session()
+    return _thread_local.session
+
+
+# In-memory state
+_spawn_lock = threading.Lock()
+message_counters: dict[int, int] = {}
+battles: dict[str, dict] = {}
+
+
+def tg(method: str, payload: dict | None = None, files: dict | None = None):
+    s = _get_session()
+    try:
+        if files:
+            resp = s.post(f"{API_BASE}/{method}", data=payload, files=files, timeout=20)
+        else:
+            resp = s.post(f"{API_BASE}/{method}", json=payload, timeout=20)
+        data = resp.json()
+        if not data.get("ok"):
+            print(f"[TG ERROR] {method}: {data}", flush=True)
+        return data
+    except requests.RequestException as e:
+        print(f"[TG ERROR] {method}: {e}", flush=True)
+        return {"ok": False}
+
+
+def send_action(chat_id: int, action: str = "typing"):
+    tg("sendChatAction", {"chat_id": chat_id, "action": action})
+
+
+def send_message(chat_id: int, text: str, reply_to: int | None = None, reply_markup: dict | None = None):
+    payload = {
+        "chat_id": chat_id,
+        "text": text,
+        "parse_mode": "HTML",
+    }
+    if reply_to:
+        payload["reply_to_message_id"] = reply_to
+    if reply_markup:
+        payload["reply_markup"] = reply_markup
+    return tg("sendMessage", payload)
+
+
+def edit_message(chat_id: int, message_id: int, text: str, reply_markup: dict | None = None):
+    payload = {
+        "chat_id": chat_id,
+        "message_id": message_id,
+        "text": text,
+        "parse_mode": "HTML",
+    }
+    if reply_markup:
+        payload["reply_markup"] = reply_markup
+    return tg("editMessageText", payload)
+
+
+def answer_callback(callback_id: str, text: str = "", show_alert: bool = False):
+    tg("answerCallbackQuery", {"callback_query_id": callback_id, "text": text, "show_alert": show_alert})
+
+
+def send_sprite(chat_id: int, pokemon_id: int, caption: str, is_shiny: bool = False, reply_to: int | None = None, reply_markup: dict | None = None):
+    kind, value = pokedex.get_sprite(pokemon_id, is_shiny=is_shiny)
+    payload = {
+        "chat_id": chat_id,
+        "caption": caption,
+        "parse_mode": "HTML",
+    }
+    if reply_to:
+        payload["reply_to_message_id"] = reply_to
+    if reply_markup:
+        payload["reply_markup"] = json.dumps(reply_markup) if kind == "file" else reply_markup
+
+    if kind == "file":
+        with open(value, "rb") as f:
+            return tg("sendPhoto", payload, files={"photo": f})
+    else:
+        payload["photo"] = value
+        return tg("sendPhoto", payload)
+
+
+def user_label(user: dict) -> str:
+    return html.escape(user.get("first_name") or user.get("username") or "Trainer")
+
+
+def hp_bar(current: int, maximum: int, length: int = 10) -> str:
+    if maximum <= 0:
+        return "░" * length
+    filled = max(0, min(length, round((current / maximum) * length)))
+    return "█" * filled + "░" * (length - filled)
+
+
+def spawn_wild(chat_id: int):
+    info, level, is_shiny = pokedex.random_wild_pokemon()
+    db.set_spawn(chat_id, info["id"], info["name"], level, is_shiny)
+    shiny_tag = " ✨ <b>SHINY!</b>" if is_shiny else ""
+    hint = info["name"][0] + "_" * (len(info["name"]) - 1)
+    caption = (
+        f"🌿 A wild Pokémon appeared!{shiny_tag}\n"
+        f"Level: <b>{level}</b>\n"
+        f"Hint: <code>{hint}</code>\n\n"
+        f"Catch it with: <code>/catch &lt;name&gt;</code>"
+    )
+    send_sprite(chat_id, info["id"], caption, is_shiny=is_shiny)
+
+
+# ---------- PvP Battle Helpers ----------
+
+def active_mon(side: dict) -> dict:
+    return side["team"][side["active_idx"]]
+
+
+def find_next_alive(side: dict) -> int | None:
+    for i, m in enumerate(side["team"]):
+        if m["battle_hp"] > 0:
+            return i
+    return None
+
+
+def render_battle(battle: dict, log: str = "") -> tuple[str, dict]:
+    p1 = battle["p1"]
+    p2 = battle["p2"]
+    m1 = active_mon(p1)
+    m2 = active_mon(p2)
+    turn_side = battle[battle["turn"]]
+
+    text = (
+        f"⚔️ <b>PvP Battle: {p1['name']} vs {p2['name']}</b>\n\n"
+        f"🔵 <b>{p1['name']}</b> — {html.escape(m1['name'])} (Lv.{m1['level']})\n"
+        f"HP: [{hp_bar(m1['battle_hp'], m1['max_hp'])}] {m1['battle_hp']}/{m1['max_hp']}\n\n"
+        f"🔴 <b>{p2['name']}</b> — {html.escape(m2['name'])} (Lv.{m2['level']})\n"
+        f"HP: [{hp_bar(m2['battle_hp'], m2['max_hp'])}] {m2['battle_hp']}/{m2['max_hp']}\n"
+    )
+    if log:
+        text += f"\n<i>{log}</i>\n"
+    text += f"\n👉 Turn: <b>{turn_side['name']}</b>"
+
+    bid = battle["id"]
+    keyboard = {
+        "inline_keyboard": [
+            [
+                {"text": "⚔️ Strike", "callback_data": f"b:{bid}:atk:0"},
+                {"text": "🔥 Heavy Attack", "callback_data": f"b:{bid}:atk:1"},
+            ],
+            [
+                {"text": "🔄 Switch", "callback_data": f"b:{bid}:sw"},
+                {"text": "🏳️ Forfeit", "callback_data": f"b:{bid}:ff"},
+            ],
+        ]
+    }
+    return text, keyboard
+
+
+def calc_damage(attacker: dict, defender: dict, heavy: bool = False) -> tuple[int, bool, bool]:
+    power = 65 if heavy else 40
+    # Heavy attack has 75% accuracy
+    if heavy and random.random() > 0.75:
+        return 0, False, True
+    crit = random.random() < 0.12
+    ratio = max(0.5, attacker["atk"] / max(1, defender["def"]))
+    dmg = int((((2 * attacker["level"] / 5 + 2) * power * ratio) / 25) + 2)
+    dmg = max(1, int(dmg * random.uniform(0.85, 1.1)))
+    if crit:
+        dmg = int(dmg * 1.5)
+    return dmg, crit, False
+
+
+# ---------- Command Handlers ----------
+
+def handle_start(chat_id: int, user: dict, reply_to: int):
+    db.upsert_player(user["id"], user.get("username", ""), user.get("first_name", ""))
+    count = db.player_count_pokemon(user["id"])
+    if count > 0:
+        send_message(
+            chat_id,
+            f"Welcome back, <b>{user_label(user)}</b>! You have <b>{count}</b> Pokémon.\n"
+            f"Use /team to view your team or /help for commands.",
+            reply_to=reply_to,
+        )
+        return
+
+    buttons = [
+        [{"text": f"{s['name']} ({s['type']})", "callback_data": f"starter:{user['id']}:{s['id']}"}]
+        for s in config.STARTERS
+    ]
+    send_message(
+        chat_id,
+        f"Welcome to <b>PokéBot</b>, <b>{user_label(user)}</b>!\n\n"
+        f"Choose your starter Pokémon to begin your journey:",
+        reply_to=reply_to,
+        reply_markup={"inline_keyboard": buttons},
+    )
+
+
+def _normalize_name(name: str) -> str:
+    return "".join(ch for ch in name.lower() if ch.isalnum())
+
+
+def handle_catch(chat_id: int, user: dict, args: str, reply_to: int):
+    db.upsert_player(user["id"], user.get("username", ""), user.get("first_name", ""))
+    spawn = db.get_active_spawn(chat_id)
+    if not spawn:
+        send_message(chat_id, "There is no wild Pokémon to catch right now! Keep chatting or use /spawn.", reply_to=reply_to)
+        return
+
+    guess = args.strip()
+    if not guess:
+        send_message(chat_id, "Usage: <code>/catch &lt;pokemon name&gt;</code>", reply_to=reply_to)
+        return
+
+    if _normalize_name(guess) != _normalize_name(spawn["name"]):
+        send_message(chat_id, f"❌ That's not <b>{html.escape(guess)}</b>! Try again.", reply_to=reply_to)
+        return
+
+    db.clear_spawn(chat_id)
+    base = pokedex.get_pokemon(spawn["pokemon_id"])
+    stats = pokedex.calc_stats(base, spawn["level"])
+    caught_id = db.add_caught(
+        user["id"],
+        spawn["pokemon_id"],
+        spawn["name"],
+        spawn["level"],
+        stats,
+        is_shiny=bool(spawn["is_shiny"]),
+    )
+    shiny_tag = " ✨ <b>SHINY</b>" if spawn["is_shiny"] else ""
+    send_message(
+        chat_id,
+        f"🎉 Congratulations <b>{user_label(user)}</b>! You caught a Lv.{spawn['level']} "
+        f"{shiny_tag} <b>{spawn['name']}</b>! (Box ID: <code>#{caught_id}</code>)",
+        reply_to=reply_to,
+    )
+
+
+def handle_team(chat_id: int, user: dict, reply_to: int):
+    send_action(chat_id, "upload_photo")
+    team = db.get_team(user["id"])
+    if not team:
+        send_message(chat_id, "Your team is empty! Use /start or /catch to get Pokémon, then /addteam <id>.", reply_to=reply_to)
+        return
+    lines = [f"👥 <b>{user_label(user)}'s Team ({len(team)}/{config.MAX_TEAM_SIZE}):</b>"]
+    for i, m in enumerate(team, 1):
+        shiny = " ✨" if m["is_shiny"] else ""
+        lines.append(
+            f"{i}. <b>{html.escape(m['name'])}{shiny}</b> (Lv.{m['level']}) — "
+            f"HP:{m['max_hp']} ATK:{m['atk']} DEF:{m['def']} SPD:{m['spd']} [<code>#{m['id']}</code>]"
+        )
+    caption = "\n".join(lines)
+    try:
+        import team_image
+        img_buf = team_image.build_team_image(team)
+        if img_buf:
+            res = tg(
+                "sendPhoto",
+                {
+                    "chat_id": chat_id,
+                    "caption": caption,
+                    "parse_mode": "HTML",
+                    "reply_to_message_id": reply_to,
+                },
+                files={"photo": ("team.png", img_buf, "image/png")},
+            )
+            if res.get("ok"):
+                return
+    except Exception as e:
+        print(f"[TEAM IMG ERROR] {e}", flush=True)
+    send_message(chat_id, caption, reply_to=reply_to)
+
+
+def handle_box(chat_id: int, user: dict, reply_to: int):
+    box = db.get_box(user["id"])
+    if not box:
+        send_message(chat_id, "Your box is empty! Use /start or /catch to collect Pokémon.", reply_to=reply_to)
+        return
+    lines = [f"📦 <b>{user_label(user)}'s Box (latest {len(box)}):</b>"]
+    for m in box:
+        shiny = " ✨" if m["is_shiny"] else ""
+        team_badge = " [TEAM]" if m["in_team"] else ""
+        lines.append(f"• <code>#{m['id']}</code> <b>{html.escape(m['name'])}{shiny}</b> Lv.{m['level']}{team_badge}")
+    lines.append("\nUse <code>/addteam &lt;id&gt;</code>, <code>/removeteam &lt;id&gt;</code>, or <code>/info &lt;id&gt;</code>.")
+    send_message(chat_id, "\n".join(lines), reply_to=reply_to)
+
+
+def handle_addteam(chat_id: int, user: dict, args: str, reply_to: int):
+    if not args.strip().lstrip("#").isdigit():
+        send_message(chat_id, "Usage: <code>/addteam &lt;box id&gt;</code>", reply_to=reply_to)
+        return
+    cid = int(args.strip().lstrip("#"))
+    ok, msg = db.add_to_team(user["id"], cid)
+    send_message(chat_id, ("✅ " if ok else "❌ ") + html.escape(msg), reply_to=reply_to)
+
+
+def handle_removeteam(chat_id: int, user: dict, args: str, reply_to: int):
+    if not args.strip().lstrip("#").isdigit():
+        send_message(chat_id, "Usage: <code>/removeteam &lt;box id&gt;</code>", reply_to=reply_to)
+        return
+    cid = int(args.strip().lstrip("#"))
+    ok, msg = db.remove_from_team(user["id"], cid)
+    send_message(chat_id, ("✅ " if ok else "❌ ") + html.escape(msg), reply_to=reply_to)
+
+
+def handle_info(chat_id: int, user: dict, args: str, reply_to: int):
+    if not args.strip().lstrip("#").isdigit():
+        send_message(chat_id, "Usage: <code>/info &lt;box id&gt;</code>", reply_to=reply_to)
+        return
+    cid = int(args.strip().lstrip("#"))
+    m = db.get_caught_by_id(user["id"], cid)
+    if not m:
+        send_message(chat_id, "You don't own a Pokémon with that ID.", reply_to=reply_to)
+        return
+    shiny = " ✨ <b>SHINY</b>" if m["is_shiny"] else ""
+    caption = (
+        f"<b>{html.escape(m['name'])}</b>{shiny} (<code>#{m['id']}</code>)\n"
+        f"Level: <b>{m['level']}</b>\n"
+        f"HP: {m['max_hp']} | ATK: {m['atk']} | DEF: {m['def']} | SPD: {m['spd']}\n"
+        f"In Team: {'Yes' if m['in_team'] else 'No'}"
+    )
+    send_sprite(chat_id, m["pokemon_id"], caption, is_shiny=bool(m["is_shiny"]), reply_to=reply_to)
+
+
+def handle_duel(chat_id: int, user: dict, message: dict):
+    reply = message.get("reply_to_message")
+    reply_to = message["message_id"]
+    if not reply or not reply.get("from"):
+        send_message(chat_id, "Reply to another trainer's message with <code>/duel</code> to challenge them!", reply_to=reply_to)
+        return
+
+    opponent = reply["from"]
+    if opponent.get("is_bot") or opponent["id"] == user["id"]:
+        send_message(chat_id, "You must reply to another real trainer to duel!", reply_to=reply_to)
+        return
+
+    db.upsert_player(user["id"], user.get("username", ""), user.get("first_name", ""))
+    db.upsert_player(opponent["id"], opponent.get("username", ""), opponent.get("first_name", ""))
+
+    t1 = db.get_team(user["id"])
+    t2 = db.get_team(opponent["id"])
+    if not t1:
+        send_message(chat_id, "You have no Pokémon in your team! Use /start or /addteam.", reply_to=reply_to)
+        return
+    if not t2:
+        send_message(chat_id, f"{user_label(opponent)} has no Pokémon in their team!", reply_to=reply_to)
+        return
+
+    for m in t1:
+        m["battle_hp"] = m["max_hp"]
+    for m in t2:
+        m["battle_hp"] = m["max_hp"]
+
+    bid = uuid.uuid4().hex[:8]
+    first_turn = "p1" if t1[0]["spd"] >= t2[0]["spd"] else "p2"
+    battle = {
+        "id": bid,
+        "chat_id": chat_id,
+        "p1": {"id": user["id"], "name": user_label(user), "team": t1, "active_idx": 0},
+        "p2": {"id": opponent["id"], "name": user_label(opponent), "team": t2, "active_idx": 0},
+        "turn": first_turn,
+    }
+    battles[bid] = battle
+
+    text, kb = render_battle(battle, log="Battle started!")
+    send_message(chat_id, text, reply_to=reply_to, reply_markup=kb)
+
+
+def handle_leaderboard(chat_id: int, reply_to: int):
+    rows = db.get_leaderboard(10)
+    if not rows:
+        send_message(chat_id, "No trainers yet!", reply_to=reply_to)
+        return
+    lines = ["🏆 <b>Top Trainers</b>"]
+    for i, r in enumerate(rows, 1):
+        name = html.escape(r["first_name"] or r["username"] or "Trainer")
+        lines.append(f"{i}. <b>{name}</b> — {r['wins']}W/{r['losses']}L | {r['caught_count']} caught")
+    send_message(chat_id, "\n".join(lines), reply_to=reply_to)
+
+
+def handle_help(chat_id: int, reply_to: int):
+    send_message(
+        chat_id,
+        "🎮 <b>PokéBot Commands</b>\n"
+        "/start — Register & choose your starter\n"
+        "/catch &lt;name&gt; — Catch the wild Pokémon in chat\n"
+        "/spawn — Spawn a wild Pokémon (allowed chats)\n"
+        "/team — View your active team (up to 6)\n"
+        "/box — View your caught Pokémon\n"
+        "/addteam &lt;id&gt; — Add Pokémon to your team\n"
+        "/removeteam &lt;id&gt; — Remove Pokémon from your team\n"
+        "/info &lt;id&gt; — View Pokémon stats & sprite\n"
+        "/duel (reply) — Challenge another trainer to PvP\n"
+        "/leaderboard — View top trainers",
+        reply_to=reply_to,
+    )
+
+
+# ---------- Callback Query Handler ----------
+
+def handle_callback(cb: dict):
+    cb_id = cb["id"]
+    data = cb.get("data", "")
+    user = cb["from"]
+    msg = cb.get("message")
+    if not msg:
+        answer_callback(cb_id)
+        return
+    chat_id = msg["chat"]["id"]
+    message_id = msg["message_id"]
+
+    # Starter selection
+    if data.startswith("starter:"):
+        _, owner_id, pid = data.split(":")
+        if user["id"] != int(owner_id):
+            answer_callback(cb_id, "This starter selection is for another trainer!", show_alert=True)
+            return
+        if db.player_count_pokemon(user["id"]) > 0:
+            answer_callback(cb_id, "You already chose a starter!", show_alert=True)
+            return
+        base = pokedex.get_pokemon(int(pid))
+        stats = pokedex.calc_stats(base, 5)
+        cid = db.add_caught(user["id"], base["id"], base["name"], 5, stats, is_shiny=False)
+        answer_callback(cb_id, f"You chose {base['name']}!")
+        edit_message(
+            chat_id,
+            message_id,
+            f"🎉 <b>{user_label(user)}</b> chose <b>{base['name']}</b> (Lv.5, Box ID: <code>#{cid}</code>)!\n"
+            f"Use /team to see your team or wait for wild Pokémon to spawn!",
+        )
+        send_sprite(chat_id, base["id"], f"Welcome, <b>{base['name']}</b>!")
+        return
+
+    # PvP battle actions
+    if data.startswith("b:"):
+        parts = data.split(":")
+        bid = parts[1]
+        action = parts[2]
+        battle = battles.get(bid)
+        if not battle:
+            answer_callback(cb_id, "This battle has ended.", show_alert=True)
+            return
+
+        turn_key = battle["turn"]
+        opp_key = "p2" if turn_key == "p1" else "p1"
+        turn_side = battle[turn_key]
+        opp_side = battle[opp_key]
+
+        if user["id"] != turn_side["id"]:
+            answer_callback(cb_id, "It's not your turn!", show_alert=True)
+            return
+
+        if action == "ff":
+            db.record_pvp_result(opp_side["id"], turn_side["id"])
+            del battles[bid]
+            answer_callback(cb_id, "You forfeited.")
+            edit_message(
+                chat_id,
+                message_id,
+                f"🏳️ <b>{turn_side['name']}</b> forfeited!\n🏆 <b>{opp_side['name']}</b> wins the battle!",
+            )
+            return
+
+        if action == "sw":
+            buttons = []
+            for i, m in enumerate(turn_side["team"]):
+                if i != turn_side["active_idx"] and m["battle_hp"] > 0:
+                    buttons.append(
+                        [{"text": f"{m['name']} (Lv.{m['level']}, {m['battle_hp']}/{m['max_hp']} HP)", "callback_data": f"b:{bid}:dosw:{i}"}]
+                    )
+            if not buttons:
+                answer_callback(cb_id, "No other Pokémon available to switch!", show_alert=True)
+                return
+            buttons.append([{"text": "↩️ Back", "callback_data": f"b:{bid}:back"}])
+            answer_callback(cb_id)
+            text, _ = render_battle(battle, log="Choose a Pokémon to switch in:")
+            edit_message(chat_id, message_id, text, reply_markup={"inline_keyboard": buttons})
+            return
+
+        if action == "back":
+            answer_callback(cb_id)
+            text, kb = render_battle(battle)
+            edit_message(chat_id, message_id, text, reply_markup=kb)
+            return
+
+        if action == "dosw":
+            idx = int(parts[3])
+            if turn_side["team"][idx]["battle_hp"] <= 0:
+                answer_callback(cb_id, "That Pokémon has fainted!", show_alert=True)
+                return
+            turn_side["active_idx"] = idx
+            battle["turn"] = opp_key
+            new_mon = active_mon(turn_side)
+            answer_callback(cb_id)
+            text, kb = render_battle(battle, log=f"{turn_side['name']} switched to {new_mon['name']}!")
+            edit_message(chat_id, message_id, text, reply_markup=kb)
+            return
+
+        if action == "atk":
+            heavy = parts[3] == "1"
+            atk_mon = active_mon(turn_side)
+            def_mon = active_mon(opp_side)
+            dmg, crit, missed = calc_damage(atk_mon, def_mon, heavy=heavy)
+            if missed:
+                log = f"{atk_mon['name']}'s heavy attack missed!"
+            else:
+                def_mon["battle_hp"] = max(0, def_mon["battle_hp"] - dmg)
+                crit_text = " CRITICAL HIT!" if crit else ""
+                log = f"{atk_mon['name']} hit {def_mon['name']} for {dmg} damage!{crit_text}"
+
+            answer_callback(cb_id)
+
+            if def_mon["battle_hp"] <= 0:
+                log += f" {def_mon['name']} fainted!"
+                next_idx = find_next_alive(opp_side)
+                if next_idx is None:
+                    db.record_pvp_result(turn_side["id"], opp_side["id"])
+                    del battles[bid]
+                    edit_message(
+                        chat_id,
+                        message_id,
+                        f"⚔️ <b>PvP Battle Over!</b>\n\n<i>{log}</i>\n\n🏆 <b>{turn_side['name']}</b> defeated <b>{opp_side['name']}</b>!",
+                    )
+                    return
+                opp_side["active_idx"] = next_idx
+                log += f" {opp_side['name']} sent out {active_mon(opp_side)['name']}!"
+
+            battle["turn"] = opp_key
+            text, kb = render_battle(battle, log=log)
+            edit_message(chat_id, message_id, text, reply_markup=kb)
+            return
+
+
+# ---------- Main Update Loop ----------
+
+def process_message(message: dict):
+    chat_id = message["chat"]["id"]
+    user = message.get("from")
+    if not user or user.get("is_bot"):
+        return
+
+    text = (message.get("text") or "").strip()
+    reply_to = message["message_id"]
+
+    # Handle commands
+    if text.startswith("/"):
+        parts = text.split(None, 1)
+        cmd = parts[0].split("@")[0].lower()
+        args = parts[1] if len(parts) > 1 else ""
+
+        print(f"[CMD] chat={chat_id} user={user.get('id')} cmd={cmd} args={args!r}", flush=True)
+
+        if cmd == "/start":
+            send_action(chat_id, "typing")
+            handle_start(chat_id, user, reply_to)
+        elif cmd in ("/catch", "/c"):
+            send_action(chat_id, "typing")
+            handle_catch(chat_id, user, args, reply_to)
+        elif cmd == "/spawn":
+            if chat_id in config.ALLOWED_CHATS or message["chat"].get("type") == "private":
+                send_action(chat_id, "upload_photo")
+                spawn_wild(chat_id)
+            else:
+                send_message(chat_id, "Spawning is only enabled in configured group chats.", reply_to=reply_to)
+        elif cmd == "/team":
+            handle_team(chat_id, user, reply_to)
+        elif cmd == "/box":
+            send_action(chat_id, "typing")
+            handle_box(chat_id, user, reply_to)
+        elif cmd == "/addteam":
+            send_action(chat_id, "typing")
+            handle_addteam(chat_id, user, args, reply_to)
+        elif cmd == "/removeteam":
+            send_action(chat_id, "typing")
+            handle_removeteam(chat_id, user, args, reply_to)
+        elif cmd == "/info":
+            send_action(chat_id, "upload_photo")
+            handle_info(chat_id, user, args, reply_to)
+        elif cmd in ("/duel", "/pvp"):
+            send_action(chat_id, "typing")
+            handle_duel(chat_id, user, message)
+        elif cmd == "/leaderboard":
+            send_action(chat_id, "typing")
+            handle_leaderboard(chat_id, reply_to)
+        elif cmd == "/help":
+            send_action(chat_id, "typing")
+            handle_help(chat_id, reply_to)
+        return
+
+    # Auto-spawn in allowed chats
+    if chat_id in config.ALLOWED_CHATS:
+        should_spawn = False
+        with _spawn_lock:
+            count = message_counters.get(chat_id, 0) + 1
+            print(f"[AUTO-SPAWN] chat={chat_id} count={count}/{config.SPAWN_EVERY_N_MESSAGES}", flush=True)
+            if count >= config.SPAWN_EVERY_N_MESSAGES:
+                message_counters[chat_id] = 0
+                should_spawn = True
+            else:
+                message_counters[chat_id] = count
+        if should_spawn:
+            spawn_wild(chat_id)
+
+
+def register_commands():
+    commands = [
+        {"command": "start", "description": "Register and pick your starter"},
+        {"command": "catch", "description": "Catch the wild Pokémon in chat"},
+        {"command": "c", "description": "Shortcut for /catch"},
+        {"command": "spawn", "description": "Spawn a wild Pokémon"},
+        {"command": "team", "description": "View your active team (max 6)"},
+        {"command": "box", "description": "View your caught Pokémon"},
+        {"command": "addteam", "description": "Add a Pokémon to your team"},
+        {"command": "removeteam", "description": "Remove a Pokémon from your team"},
+        {"command": "info", "description": "View stats & sprite for a Pokémon"},
+        {"command": "duel", "description": "Reply to a trainer to start PvP"},
+        {"command": "leaderboard", "description": "Top trainers by wins & caught"},
+        {"command": "help", "description": "Show command list"},
+    ]
+    tg("setMyCommands", {"commands": commands})
+
+
+def main():
+    db.init_db()
+    register_commands()
+    print("PokéBot started! Listening for updates...", flush=True)
+    print(f"Allowed chats: {sorted(config.ALLOWED_CHATS)}", flush=True)
+    executor = ThreadPoolExecutor(max_workers=4)
+    offset = 0
+    while True:
+        try:
+            resp = _get_session().get(
+                f"{API_BASE}/getUpdates",
+                params={
+                    "timeout": 25,
+                    "offset": offset,
+                    "allowed_updates": json.dumps(["message", "callback_query"]),
+                },
+                timeout=30,
+            )
+            data = resp.json()
+            if not data.get("ok"):
+                print(f"[POLL ERROR] {data}", flush=True)
+                time.sleep(2)
+                continue
+            for update in data.get("result", []):
+                offset = update["update_id"] + 1
+                if "message" in update:
+                    executor.submit(process_message, update["message"])
+                elif "callback_query" in update:
+                    executor.submit(handle_callback, update["callback_query"])
+        except requests.RequestException as e:
+            print(f"[POLL ERROR] {e}", flush=True)
+            time.sleep(3)
+        except Exception as e:
+            print(f"[ERROR] {e}", flush=True)
+            time.sleep(1)
+
+
+if __name__ == "__main__":
+    main()
