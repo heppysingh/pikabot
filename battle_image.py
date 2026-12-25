@@ -1,0 +1,93 @@
+import io
+import os
+import requests
+from concurrent.futures import ThreadPoolExecutor
+from PIL import Image, ImageDraw
+
+import config
+
+SPRITES_DIR = os.path.join(config.BASE_DIR, "sprites_cache")
+os.makedirs(SPRITES_DIR, exist_ok=True)
+
+
+def _fetch_sprite_path(pokemon_id: int, back: bool = False, shiny: bool = False) -> str | None:
+    suffix = ("_back" if back else "_front") + ("_shiny" if shiny else "")
+    path = os.path.join(SPRITES_DIR, f"{pokemon_id}{suffix}.png")
+    if os.path.isfile(path):
+        return path
+
+    parts = ["https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon"]
+    if back:
+        parts.append("back")
+    if shiny:
+        parts.append("shiny")
+    parts.append(f"{pokemon_id}.png")
+    url = "/".join(parts)
+
+    try:
+        resp = requests.get(url, timeout=8)
+        if resp.status_code == 200 and resp.content:
+            with open(path, "wb") as f:
+                f.write(resp.content)
+            return path
+    except requests.RequestException:
+        pass
+
+    # Fallback to front sprite if back sprite isn't available
+    if back:
+        return _fetch_sprite_path(pokemon_id, back=False, shiny=shiny)
+    return None
+
+
+def _paste_scaled(canvas: Image.Image, path: str | None, center_x: int, bottom_y: int, target_size: int = 128):
+    if not path or not os.path.isfile(path):
+        return
+    try:
+        spr = Image.open(path).convert("RGBA")
+        bbox = spr.getbbox()
+        if bbox:
+            spr = spr.crop(bbox)
+        scale = max(1, min(3, target_size // max(1, max(spr.width, spr.height))))
+        nw, nh = spr.width * scale, spr.height * scale
+        if nw > target_size or nh > target_size:
+            ratio = min(target_size / spr.width, target_size / spr.height)
+            nw = max(1, int(spr.width * ratio))
+            nh = max(1, int(spr.height * ratio))
+        spr = spr.resize((nw, nh), Image.NEAREST)
+        canvas.paste(spr, (center_x - nw // 2, bottom_y - nh), spr)
+    except OSError:
+        pass
+
+
+def build_battle_image(p1_mon: dict, p2_mon: dict) -> io.BytesIO | None:
+    """
+    Create a single classic Pokemon battle scene PNG:
+    - p1_mon (bottom-left, back sprite)
+    - p2_mon (top-right, front sprite)
+    """
+    w, h = 420, 220
+    canvas = Image.new("RGBA", (w, h), (135, 206, 235, 255))
+    draw = ImageDraw.Draw(canvas)
+
+    # Sky & ground bands
+    draw.rectangle([0, 0, w, 120], fill=(120, 195, 235, 255))
+    draw.rectangle([0, 120, w, h], fill=(104, 178, 92, 255))
+    draw.rectangle([0, 120, w, 126], fill=(84, 152, 74, 255))
+
+    # Battle platforms (ellipses)
+    draw.ellipse([235, 96, 395, 138], fill=(168, 214, 132, 255), outline=(92, 138, 72, 255), width=2)
+    draw.ellipse([25, 170, 195, 214], fill=(150, 204, 118, 255), outline=(82, 128, 64, 255), width=2)
+
+    # Fetch both sprites in parallel (cached locally)
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        f1 = ex.submit(_fetch_sprite_path, p1_mon["pokemon_id"], True, bool(p1_mon.get("is_shiny")))
+        f2 = ex.submit(_fetch_sprite_path, p2_mon["pokemon_id"], False, bool(p2_mon.get("is_shiny")))
+        path1, path2 = f1.result(), f2.result()
+
+    _paste_scaled(canvas, path2, center_x=315, bottom_y=124, target_size=112)
+    _paste_scaled(canvas, path1, center_x=110, bottom_y=200, target_size=124)
+
+    buf = io.BytesIO()
+    canvas.save(buf, format="PNG")
+    buf.seek(0)
+    return buf

@@ -1,0 +1,145 @@
+# Type effectiveness chart (attacker_type -> {defender_type: multiplier})
+TYPE_CHART = {
+    "normal": {"rock": 0.5, "ghost": 0.0, "steel": 0.5},
+    "fire": {"fire": 0.5, "water": 0.5, "grass": 2.0, "ice": 2.0, "bug": 2.0, "rock": 0.5, "dragon": 0.5, "steel": 2.0},
+    "water": {"fire": 2.0, "water": 0.5, "grass": 0.5, "ground": 2.0, "rock": 2.0, "dragon": 0.5},
+    "electric": {"water": 2.0, "electric": 0.5, "grass": 0.5, "ground": 0.0, "flying": 2.0, "dragon": 0.5},
+    "grass": {"fire": 0.5, "water": 2.0, "grass": 0.5, "poison": 0.5, "ground": 2.0, "flying": 0.5, "bug": 0.5, "rock": 2.0, "dragon": 0.5, "steel": 0.5},
+    "ice": {"fire": 0.5, "water": 0.5, "grass": 2.0, "ice": 0.5, "ground": 2.0, "flying": 2.0, "dragon": 2.0, "steel": 0.5},
+    "fighting": {"normal": 2.0, "ice": 2.0, "poison": 0.5, "flying": 0.5, "psychic": 0.5, "bug": 0.5, "rock": 2.0, "ghost": 0.0, "dark": 2.0, "steel": 2.0, "fairy": 0.5},
+    "poison": {"grass": 2.0, "poison": 0.5, "ground": 0.5, "rock": 0.5, "ghost": 0.5, "steel": 0.0, "fairy": 2.0},
+    "ground": {"fire": 2.0, "electric": 2.0, "grass": 0.5, "poison": 2.0, "flying": 0.0, "bug": 0.5, "rock": 2.0, "steel": 2.0},
+    "flying": {"electric": 0.5, "grass": 2.0, "fighting": 2.0, "bug": 2.0, "rock": 0.5, "steel": 0.5},
+    "psychic": {"fighting": 2.0, "poison": 2.0, "psychic": 0.5, "dark": 0.0, "steel": 0.5},
+    "bug": {"fire": 0.5, "grass": 2.0, "fighting": 0.5, "poison": 0.5, "flying": 0.5, "psychic": 2.0, "ghost": 0.5, "dark": 2.0, "steel": 0.5, "fairy": 0.5},
+    "rock": {"fire": 2.0, "ice": 2.0, "fighting": 0.5, "ground": 0.5, "flying": 2.0, "bug": 2.0, "steel": 0.5},
+    "ghost": {"normal": 0.0, "psychic": 2.0, "ghost": 2.0, "dark": 0.5},
+    "dragon": {"dragon": 2.0, "steel": 0.5, "fairy": 0.0},
+    "dark": {"fighting": 0.5, "psychic": 2.0, "ghost": 2.0, "dark": 0.5, "fairy": 0.5},
+    "steel": {"fire": 0.5, "water": 0.5, "electric": 0.5, "ice": 2.0, "rock": 2.0, "steel": 0.5, "fairy": 2.0},
+    "fairy": {"fire": 0.5, "fighting": 2.0, "poison": 0.5, "dragon": 2.0, "dark": 2.0, "steel": 0.5},
+}
+
+
+def type_effectiveness(move_type: str, defender_types: list[str]) -> float:
+    mult = 1.0
+    row = TYPE_CHART.get(move_type.lower(), {})
+    for dt in defender_types:
+        mult *= row.get(dt.lower(), 1.0)
+    return mult
+
+
+# Moves grouped by type: (name, power, accuracy)
+TYPE_MOVES = {
+    "normal": [("Tackle", 40, 100), ("Quick Attack", 40, 100), ("Body Slam", 85, 100), ("Hyper Beam", 120, 80)],
+    "fire": [("Ember", 40, 100), ("Flame Wheel", 60, 100), ("Flamethrower", 90, 100), ("Fire Blast", 110, 85)],
+    "water": [("Water Gun", 40, 100), ("Bubble Beam", 65, 100), ("Surf", 90, 100), ("Hydro Pump", 110, 80)],
+    "electric": [("Thunder Shock", 40, 100), ("Spark", 65, 100), ("Thunderbolt", 90, 100), ("Thunder", 110, 75)],
+    "grass": [("Vine Whip", 45, 100), ("Razor Leaf", 55, 95), ("Energy Ball", 90, 100), ("Solar Beam", 120, 85)],
+    "ice": [("Powder Snow", 40, 100), ("Icy Wind", 55, 95), ("Ice Beam", 90, 100), ("Blizzard", 110, 75)],
+    "fighting": [("Karate Chop", 50, 100), ("Low Kick", 60, 100), ("Brick Break", 75, 100), ("Close Combat", 110, 85)],
+    "poison": [("Poison Sting", 35, 100), ("Acid", 45, 100), ("Sludge Bomb", 90, 100), ("Gunk Shot", 110, 80)],
+    "ground": [("Mud-Slap", 40, 100), ("Bulldoze", 60, 100), ("Dig", 80, 100), ("Earthquake", 100, 100)],
+    "flying": [("Peck", 40, 100), ("Wing Attack", 60, 100), ("Air Slash", 75, 95), ("Brave Bird", 110, 85)],
+    "psychic": [("Confusion", 50, 100), ("Psybeam", 65, 100), ("Psychic", 90, 100), ("Future Sight", 110, 85)],
+    "bug": [("Bug Bite", 60, 100), ("X-Scissor", 80, 100), ("Signal Beam", 75, 100), ("Megahorn", 110, 85)],
+    "rock": [("Rock Throw", 50, 90), ("Rock Slide", 75, 90), ("Stone Edge", 100, 80), ("Power Gem", 80, 100)],
+    "ghost": [("Lick", 35, 100), ("Shadow Sneak", 40, 100), ("Shadow Ball", 80, 100), ("Hex", 65, 100)],
+    "dragon": [("Twister", 45, 100), ("Dragon Breath", 60, 100), ("Dragon Claw", 80, 100), ("Outrage", 110, 85)],
+    "dark": [("Bite", 60, 100), ("Feint Attack", 60, 100), ("Crunch", 80, 100), ("Dark Pulse", 80, 100)],
+    "steel": [("Metal Claw", 50, 95), ("Iron Head", 80, 100), ("Flash Cannon", 80, 100), ("Meteor Mash", 95, 90)],
+    "fairy": [("Fairy Wind", 40, 100), ("Disarming Voice", 45, 100), ("Dazzling Gleam", 80, 100), ("Moonblast", 95, 100)],
+}
+
+
+def get_moves_for_types(types: list[str], level: int = 10) -> list[dict]:
+    """Return 4 moves tailored to the Pokemon's type(s) and level."""
+    t1 = types[0].lower() if types else "normal"
+    t2 = types[1].lower() if len(types) > 1 else None
+    pool1 = TYPE_MOVES.get(t1, TYPE_MOVES["normal"])
+    moves = [
+        {"name": pool1[0][0], "type": t1, "power": pool1[0][1], "accuracy": pool1[0][2]},
+    ]
+    if level >= 20:
+        moves.append({"name": pool1[2][0], "type": t1, "power": pool1[2][1], "accuracy": pool1[2][2]})
+    else:
+        moves.append({"name": pool1[1][0], "type": t1, "power": pool1[1][1], "accuracy": pool1[1][2]})
+
+    if t2 and t2 in TYPE_MOVES:
+        p2 = TYPE_MOVES[t2]
+        idx = 2 if level >= 25 else 1
+        moves.append({"name": p2[idx][0], "type": t2, "power": p2[idx][1], "accuracy": p2[idx][2]})
+    else:
+        moves.append({"name": pool1[3][0], "type": t1, "power": pool1[3][1], "accuracy": pool1[3][2]})
+
+    # Always include a reliable Normal coverage move (or heavy hit)
+    norm = TYPE_MOVES["normal"]
+    nm = norm[2] if level >= 18 else norm[1]
+    moves.append({"name": nm[0], "type": "normal", "power": nm[1], "accuracy": nm[2]})
+    return moves
+
+
+# Gen 1 level-based evolutions: pokemon_id -> (min_level, evolves_to_id)
+EVOLUTIONS = {
+    1: (16, 2),    # Bulbasaur -> Ivysaur
+    2: (32, 3),    # Ivysaur -> Venusaur
+    4: (16, 5),    # Charmander -> Charmeleon
+    5: (36, 6),    # Charmeleon -> Charizard
+    7: (16, 8),    # Squirtle -> Wartortle
+    8: (36, 9),    # Wartortle -> Blastoise
+    10: (7, 11),   # Caterpie -> Metapod
+    11: (10, 12),  # Metapod -> Butterfree
+    13: (7, 14),   # Weedle -> Kakuna
+    14: (10, 15),  # Kakuna -> Beedrill
+    16: (18, 17),  # Pidgey -> Pidgeotto
+    17: (36, 18),  # Pidgeotto -> Pidgeot
+    19: (20, 20),  # Rattata -> Raticate
+    21: (20, 22),  # Spearow -> Fearow
+    23: (22, 24),  # Ekans -> Arbok
+    25: (22, 26),  # Pikachu -> Raichu
+    27: (22, 28),  # Sandshrew -> Sandslash
+    29: (16, 30),  # Nidoran-F -> Nidorina
+    32: (16, 33),  # Nidoran-M -> Nidorino
+    41: (22, 42),  # Zubat -> Golbat
+    43: (21, 44),  # Oddish -> Gloom
+    46: (24, 47),  # Paras -> Parasect
+    48: (31, 49),  # Venonat -> Venomoth
+    50: (26, 51),  # Diglett -> Dugtrio
+    52: (28, 53),  # Meowth -> Persian
+    54: (33, 55),  # Psyduck -> Golduck
+    56: (28, 57),  # Mankey -> Primeape
+    60: (25, 61),  # Poliwag -> Poliwhirl
+    63: (16, 64),  # Abra -> Kadabra
+    66: (28, 67),  # Machop -> Machoke
+    69: (21, 70),  # Bellsprout -> Weepinbell
+    72: (30, 73),  # Tentacool -> Tentacruel
+    74: (25, 75),  # Geodude -> Graveler
+    77: (40, 78),  # Ponyta -> Rapidash
+    79: (37, 80),  # Slowpoke -> Slowbro
+    81: (30, 82),  # Magnemite -> Magneton
+    84: (31, 85),  # Doduo -> Dodrio
+    86: (34, 87),  # Seel -> Dewgong
+    88: (38, 89),  # Grimer -> Muk
+    92: (25, 93),  # Gastly -> Haunter
+    96: (26, 97),  # Drowzee -> Hypno
+    98: (28, 99),  # Krabby -> Kingler
+    100: (30, 101),  # Voltorb -> Electrode
+    104: (28, 105),  # Cubone -> Marowak
+    109: (35, 110),  # Koffing -> Weezing
+    111: (42, 112),  # Rhyhorn -> Rhydon
+    116: (32, 117),  # Horsea -> Seadra
+    118: (33, 119),  # Goldeen -> Seaking
+    129: (20, 130),  # Magikarp -> Gyarados
+    138: (40, 139),  # Omanyte -> Omastar
+    140: (40, 141),  # Kabuto -> Kabutops
+    147: (30, 148),  # Dratini -> Dragonair
+    148: (55, 149),  # Dragonair -> Dragonite
+}
+
+
+def xp_for_next_level(level: int) -> int:
+    return level * level * 10 + 20
+
+
+def xp_gain_for_ko(opponent_level: int) -> int:
+    return opponent_level * 18 + 15

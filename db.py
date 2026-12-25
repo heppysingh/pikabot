@@ -39,6 +39,7 @@ def init_db():
                 in_team INTEGER DEFAULT 0,
                 team_slot INTEGER,
                 is_shiny INTEGER DEFAULT 0,
+                xp INTEGER DEFAULT 0,
                 caught_at REAL
             )
             """
@@ -56,6 +57,10 @@ def init_db():
             )
             """
         )
+        # Safe schema migration for existing DBs
+        cols = [r["name"] for r in c.execute("PRAGMA table_info(caught)").fetchall()]
+        if "xp" not in cols:
+            c.execute("ALTER TABLE caught ADD COLUMN xp INTEGER DEFAULT 0")
         c.commit()
 
 
@@ -226,6 +231,37 @@ def get_active_spawn(chat_id: int):
 def clear_spawn(chat_id: int):
     with _conn() as c:
         c.execute("UPDATE spawns SET active = 0 WHERE chat_id = ?", (chat_id,))
+        c.commit()
+
+
+def update_pokemon_progress(
+    caught_id: int,
+    pokemon_id: int,
+    name: str,
+    level: int,
+    xp: int,
+    stats: dict,
+):
+    with _conn() as c:
+        c.execute(
+            """
+            UPDATE caught
+            SET pokemon_id = ?, name = ?, level = ?, xp = ?, hp = ?, max_hp = ?, atk = ?, def = ?, spd = ?
+            WHERE id = ?
+            """,
+            (
+                pokemon_id,
+                name,
+                level,
+                xp,
+                stats["max_hp"],
+                stats["max_hp"],
+                stats["atk"],
+                stats["def"],
+                stats["spd"],
+                caught_id,
+            ),
+        )
         c.commit()
 
 

@@ -7,8 +7,10 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 import requests
 
+import battle_image
 import config
 import db
+import game_data
 import pokedex
 
 API_BASE = f"https://api.telegram.org/bot{config.BOT_TOKEN}"
@@ -60,7 +62,17 @@ def send_message(chat_id: int, text: str, reply_to: int | None = None, reply_mar
     return tg("sendMessage", payload)
 
 
-def edit_message(chat_id: int, message_id: int, text: str, reply_markup: dict | None = None):
+def edit_message(chat_id: int, message_id: int, text: str, reply_markup: dict | None = None, is_photo: bool = False):
+    if is_photo:
+        payload = {
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "caption": text,
+            "parse_mode": "HTML",
+        }
+        if reply_markup:
+            payload["reply_markup"] = reply_markup
+        return tg("editMessageCaption", payload)
     payload = {
         "chat_id": chat_id,
         "message_id": message_id,
@@ -134,12 +146,94 @@ def find_next_alive(side: dict) -> int | None:
     return None
 
 
+def ensure_starter(chat_id: int, user: dict, reply_to: int | None = None) -> dict | None:
+    """Automatically assign a random starter to any new trainer with 0 Pokemon."""
+    db.upsert_player(user["id"], user.get("username", ""), user.get("first_name", ""))
+    if db.player_count_pokemon(user["id"]) > 0:
+        return None
+    starter = random.choice(config.STARTERS)
+    base = pokedex.get_pokemon(starter["id"])
+    stats = pokedex.calc_stats(base, 5)
+    cid = db.add_caught(user["id"], base["id"], base["name"], 5, stats, is_shiny=False)
+    send_sprite(
+        chat_id,
+        base["id"],
+        f"🎒 Welcome, <b>{user_label(user)}</b>! You were automatically given starter "
+        f"<b>{base['name']}</b> (Lv.5, Box ID: <code>#{cid}</code>)!",
+        reply_to=reply_to,
+    )
+    return base
+
+
+def grant_xp_and_evolve(mon: dict, gained_xp: int) -> list[str]:
+    """Award XP to a Pokemon, handle level-ups and evolutions, persist to DB."""
+    msgs = [f"✨ {mon['name']} gained <b>{gained_xp} XP</b>!"]
+    pid = mon["pokemon_id"]
+    name = mon["name"]
+    level = mon["level"]
+    xp = (mon.get("xp") or 0) + gained_xp
+    leveled_up = False
+    evolved = False
+
+    while level < 100 and xp >= game_data.xp_for_next_level(level):
+        xp -= game_data.xp_for_next_level(level)
+        level += 1
+        leveled_up = True
+        msgs.append(f"⬆️ <b>{name}</b> grew to <b>Lv.{level}</b>!")
+
+        # Check evolution
+        evo = game_data.EVOLUTIONS.get(pid)
+        if evo and level >= evo[0]:
+            old_name = name
+            new_pid = evo[1]
+            new_base = pokedex.get_pokemon(new_pid)
+            pid = new_pid
+            name = new_base["name"]
+            evolved = True
+            msgs.append(f"🎊 <b>{old_name}</b> evolved into <b>{name}</b>!")
+
+    if leveled_up or evolved:
+        base = pokedex.get_pokemon(pid)
+        stats = pokedex.calc_stats(base, level)
+        mon["pokemon_id"] = pid
+        mon["name"] = name
+        mon["level"] = level
+        mon["max_hp"] = stats["max_hp"]
+        mon["atk"] = stats["atk"]
+        mon["def"] = stats["def"]
+        mon["spd"] = stats["spd"]
+        mon["types"] = base.get("types", ["normal"])
+        mon["moves"] = game_data.get_moves_for_types(mon["types"], level)
+    else:
+        stats = {
+            "max_hp": mon["max_hp"],
+            "atk": mon["atk"],
+            "def": mon["def"],
+            "spd": mon["spd"],
+        }
+
+    mon["xp"] = xp
+    db.update_pokemon_progress(mon["id"], pid, name, level, xp, stats)
+    return msgs
+
+
+def _prepare_battle_team(team: list[dict]) -> list[dict]:
+    for m in team:
+        base = pokedex.get_pokemon(m["pokemon_id"])
+        m["types"] = base.get("types", ["normal"])
+        m["moves"] = game_data.get_moves_for_types(m["types"], m["level"])
+        m["battle_hp"] = m["max_hp"]
+        m["xp"] = m.get("xp") or 0
+    return team
+
+
 def render_battle(battle: dict, log: str = "") -> tuple[str, dict]:
     p1 = battle["p1"]
     p2 = battle["p2"]
     m1 = active_mon(p1)
     m2 = active_mon(p2)
     turn_side = battle[battle["turn"]]
+    turn_mon = active_mon(turn_side)
 
     text = (
         f"⚔️ <b>PvP Battle: {p1['name']} vs {p2['name']}</b>\n\n"
@@ -150,14 +244,19 @@ def render_battle(battle: dict, log: str = "") -> tuple[str, dict]:
     )
     if log:
         text += f"\n<i>{log}</i>\n"
-    text += f"\n👉 Turn: <b>{turn_side['name']}</b>"
+    text += f"\n👉 Turn: <b>{turn_side['name']}</b> ({html.escape(turn_mon['name'])})"
 
     bid = battle["id"]
+    moves = turn_mon["moves"]
     keyboard = {
         "inline_keyboard": [
             [
-                {"text": "⚔️ Strike", "callback_data": f"b:{bid}:atk:0"},
-                {"text": "🔥 Heavy Attack", "callback_data": f"b:{bid}:atk:1"},
+                {"text": f"{moves[0]['name']} ({moves[0]['type'].capitalize()})", "callback_data": f"b:{bid}:mv:0"},
+                {"text": f"{moves[1]['name']} ({moves[1]['type'].capitalize()})", "callback_data": f"b:{bid}:mv:1"},
+            ],
+            [
+                {"text": f"{moves[2]['name']} ({moves[2]['type'].capitalize()})", "callback_data": f"b:{bid}:mv:2"},
+                {"text": f"{moves[3]['name']} ({moves[3]['type'].capitalize()})", "callback_data": f"b:{bid}:mv:3"},
             ],
             [
                 {"text": "🔄 Switch", "callback_data": f"b:{bid}:sw"},
@@ -168,44 +267,37 @@ def render_battle(battle: dict, log: str = "") -> tuple[str, dict]:
     return text, keyboard
 
 
-def calc_damage(attacker: dict, defender: dict, heavy: bool = False) -> tuple[int, bool, bool]:
-    power = 65 if heavy else 40
-    # Heavy attack has 75% accuracy
-    if heavy and random.random() > 0.75:
-        return 0, False, True
-    crit = random.random() < 0.12
-    ratio = max(0.5, attacker["atk"] / max(1, defender["def"]))
-    dmg = int((((2 * attacker["level"] / 5 + 2) * power * ratio) / 25) + 2)
-    dmg = max(1, int(dmg * random.uniform(0.85, 1.1)))
+def calc_move_damage(attacker: dict, defender: dict, move: dict) -> tuple[int, bool, bool, float]:
+    """Returns (damage, is_crit, missed, effectiveness)."""
+    acc = move.get("accuracy", 100)
+    if random.randint(1, 100) > acc:
+        return 0, False, True, 1.0
+    eff = game_data.type_effectiveness(move["type"], defender.get("types", ["normal"]))
+    if eff == 0.0:
+        return 0, False, False, 0.0
+    power = move["power"]
+    stab = 1.5 if move["type"] in attacker.get("types", []) else 1.0
+    crit = random.random() < 0.08
+    ratio = max(0.4, attacker["atk"] / max(1, defender["def"]))
+    dmg = int((((2 * attacker["level"] / 5 + 2) * power * ratio) / 30) + 2)
+    dmg = int(dmg * stab * eff * random.uniform(0.85, 1.0))
     if crit:
         dmg = int(dmg * 1.5)
-    return dmg, crit, False
+    return max(1, dmg), crit, False, eff
 
 
 # ---------- Command Handlers ----------
 
 def handle_start(chat_id: int, user: dict, reply_to: int):
-    db.upsert_player(user["id"], user.get("username", ""), user.get("first_name", ""))
-    count = db.player_count_pokemon(user["id"])
-    if count > 0:
-        send_message(
-            chat_id,
-            f"Welcome back, <b>{user_label(user)}</b>! You have <b>{count}</b> Pokémon.\n"
-            f"Use /team to view your team or /help for commands.",
-            reply_to=reply_to,
-        )
+    got = ensure_starter(chat_id, user, reply_to=reply_to)
+    if got:
         return
-
-    buttons = [
-        [{"text": f"{s['name']} ({s['type']})", "callback_data": f"starter:{user['id']}:{s['id']}"}]
-        for s in config.STARTERS
-    ]
+    count = db.player_count_pokemon(user["id"])
     send_message(
         chat_id,
-        f"Welcome to <b>PokéBot</b>, <b>{user_label(user)}</b>!\n\n"
-        f"Choose your starter Pokémon to begin your journey:",
+        f"Welcome back, <b>{user_label(user)}</b>! You have <b>{count}</b> Pokémon.\n"
+        f"Use /team to view your team or /help for commands.",
         reply_to=reply_to,
-        reply_markup={"inline_keyboard": buttons},
     )
 
 
@@ -214,7 +306,7 @@ def _normalize_name(name: str) -> str:
 
 
 def handle_catch(chat_id: int, user: dict, args: str, reply_to: int):
-    db.upsert_player(user["id"], user.get("username", ""), user.get("first_name", ""))
+    ensure_starter(chat_id, user, reply_to=reply_to)
     spawn = db.get_active_spawn(chat_id)
     if not spawn:
         send_message(chat_id, "There is no wild Pokémon to catch right now! Keep chatting or use /spawn.", reply_to=reply_to)
@@ -347,22 +439,17 @@ def handle_duel(chat_id: int, user: dict, message: dict):
         send_message(chat_id, "You must reply to another real trainer to duel!", reply_to=reply_to)
         return
 
-    db.upsert_player(user["id"], user.get("username", ""), user.get("first_name", ""))
-    db.upsert_player(opponent["id"], opponent.get("username", ""), opponent.get("first_name", ""))
+    ensure_starter(chat_id, user, reply_to=reply_to)
+    ensure_starter(chat_id, opponent, reply_to=reply_to)
 
-    t1 = db.get_team(user["id"])
-    t2 = db.get_team(opponent["id"])
+    t1 = _prepare_battle_team(db.get_team(user["id"]))
+    t2 = _prepare_battle_team(db.get_team(opponent["id"]))
     if not t1:
         send_message(chat_id, "You have no Pokémon in your team! Use /start or /addteam.", reply_to=reply_to)
         return
     if not t2:
         send_message(chat_id, f"{user_label(opponent)} has no Pokémon in their team!", reply_to=reply_to)
         return
-
-    for m in t1:
-        m["battle_hp"] = m["max_hp"]
-    for m in t2:
-        m["battle_hp"] = m["max_hp"]
 
     bid = uuid.uuid4().hex[:8]
     first_turn = "p1" if t1[0]["spd"] >= t2[0]["spd"] else "p2"
@@ -372,10 +459,30 @@ def handle_duel(chat_id: int, user: dict, message: dict):
         "p1": {"id": user["id"], "name": user_label(user), "team": t1, "active_idx": 0},
         "p2": {"id": opponent["id"], "name": user_label(opponent), "team": t2, "active_idx": 0},
         "turn": first_turn,
+        "is_photo": False,
     }
     battles[bid] = battle
 
     text, kb = render_battle(battle, log="Battle started!")
+    try:
+        img_buf = battle_image.build_battle_image(t1[0], t2[0])
+        if img_buf:
+            res = tg(
+                "sendPhoto",
+                {
+                    "chat_id": chat_id,
+                    "caption": text,
+                    "parse_mode": "HTML",
+                    "reply_to_message_id": reply_to,
+                    "reply_markup": json.dumps(kb),
+                },
+                files={"photo": ("battle.png", img_buf, "image/png")},
+            )
+            if res.get("ok"):
+                battle["is_photo"] = True
+                return
+    except Exception as e:
+        print(f"[BATTLE IMG ERROR] {e}", flush=True)
     send_message(chat_id, text, reply_to=reply_to, reply_markup=kb)
 
 
@@ -463,6 +570,8 @@ def handle_callback(cb: dict):
             answer_callback(cb_id, "It's not your turn!", show_alert=True)
             return
 
+        is_photo = battle.get("is_photo", False)
+
         if action == "ff":
             db.record_pvp_result(opp_side["id"], turn_side["id"])
             del battles[bid]
@@ -471,6 +580,7 @@ def handle_callback(cb: dict):
                 chat_id,
                 message_id,
                 f"🏳️ <b>{turn_side['name']}</b> forfeited!\n🏆 <b>{opp_side['name']}</b> wins the battle!",
+                is_photo=is_photo,
             )
             return
 
@@ -487,13 +597,13 @@ def handle_callback(cb: dict):
             buttons.append([{"text": "↩️ Back", "callback_data": f"b:{bid}:back"}])
             answer_callback(cb_id)
             text, _ = render_battle(battle, log="Choose a Pokémon to switch in:")
-            edit_message(chat_id, message_id, text, reply_markup={"inline_keyboard": buttons})
+            edit_message(chat_id, message_id, text, reply_markup={"inline_keyboard": buttons}, is_photo=is_photo)
             return
 
         if action == "back":
             answer_callback(cb_id)
             text, kb = render_battle(battle)
-            edit_message(chat_id, message_id, text, reply_markup=kb)
+            edit_message(chat_id, message_id, text, reply_markup=kb, is_photo=is_photo)
             return
 
         if action == "dosw":
@@ -506,25 +616,43 @@ def handle_callback(cb: dict):
             new_mon = active_mon(turn_side)
             answer_callback(cb_id)
             text, kb = render_battle(battle, log=f"{turn_side['name']} switched to {new_mon['name']}!")
-            edit_message(chat_id, message_id, text, reply_markup=kb)
+            edit_message(chat_id, message_id, text, reply_markup=kb, is_photo=is_photo)
             return
 
-        if action == "atk":
-            heavy = parts[3] == "1"
+        if action in ("mv", "atk"):
             atk_mon = active_mon(turn_side)
             def_mon = active_mon(opp_side)
-            dmg, crit, missed = calc_damage(atk_mon, def_mon, heavy=heavy)
+            if action == "mv":
+                mv_idx = int(parts[3])
+                move = atk_mon["moves"][mv_idx]
+            else:
+                mv_idx = 1 if parts[3] == "1" else 0
+                move = atk_mon["moves"][mv_idx]
+
+            dmg, crit, missed, eff = calc_move_damage(atk_mon, def_mon, move)
             if missed:
-                log = f"{atk_mon['name']}'s heavy attack missed!"
+                log = f"{atk_mon['name']} used {move['name']}, but it missed!"
+            elif eff == 0.0:
+                log = f"{atk_mon['name']} used {move['name']}! It has no effect on {def_mon['name']}!"
             else:
                 def_mon["battle_hp"] = max(0, def_mon["battle_hp"] - dmg)
-                crit_text = " CRITICAL HIT!" if crit else ""
-                log = f"{atk_mon['name']} hit {def_mon['name']} for {dmg} damage!{crit_text}"
+                extras = []
+                if eff >= 2.0:
+                    extras.append("Super effective!")
+                elif eff <= 0.5:
+                    extras.append("Not very effective...")
+                if crit:
+                    extras.append("CRITICAL HIT!")
+                extra_txt = (" " + " ".join(extras)) if extras else ""
+                log = f"{atk_mon['name']} used {move['name']} for {dmg} dmg!{extra_txt}"
 
             answer_callback(cb_id)
 
             if def_mon["battle_hp"] <= 0:
-                log += f" {def_mon['name']} fainted!"
+                log += f"\n💀 {def_mon['name']} fainted!"
+                xp_msgs = grant_xp_and_evolve(atk_mon, game_data.xp_gain_for_ko(def_mon["level"]))
+                log += "\n" + " ".join(xp_msgs)
+
                 next_idx = find_next_alive(opp_side)
                 if next_idx is None:
                     db.record_pvp_result(turn_side["id"], opp_side["id"])
@@ -533,14 +661,15 @@ def handle_callback(cb: dict):
                         chat_id,
                         message_id,
                         f"⚔️ <b>PvP Battle Over!</b>\n\n<i>{log}</i>\n\n🏆 <b>{turn_side['name']}</b> defeated <b>{opp_side['name']}</b>!",
+                        is_photo=is_photo,
                     )
                     return
                 opp_side["active_idx"] = next_idx
-                log += f" {opp_side['name']} sent out {active_mon(opp_side)['name']}!"
+                log += f"\n{opp_side['name']} sent out {active_mon(opp_side)['name']}!"
 
             battle["turn"] = opp_key
             text, kb = render_battle(battle, log=log)
-            edit_message(chat_id, message_id, text, reply_markup=kb)
+            edit_message(chat_id, message_id, text, reply_markup=kb, is_photo=is_photo)
             return
 
 
