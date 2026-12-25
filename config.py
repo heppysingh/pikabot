@@ -10,6 +10,7 @@ if not BOT_TOKEN:
 # Allowed group chat IDs for spawning and group games
 ALLOWED_CHATS = {
     -1005780053691,
+    -1003969681826,
 }
 
 # Local sprites directory (optional fallback if user clones PokeAPI/sprites to ~/sprites)
