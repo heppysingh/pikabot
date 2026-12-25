@@ -11,9 +11,6 @@ jobs:
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          GITHUB_TOKEN: ${{ secrets.HUB_TOKEN }}       
       # ---------------------------------------------------------
       # WORKSPACE
       # ---------------------------------------------------------
@@ -41,6 +38,10 @@ jobs:
 
       - name:
         run: |
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.HUB_TOKEN }}
+
           git clone https://github.com/heppysingh/pikabot/  
           cd pikabot
           python bot.py 
