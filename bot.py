@@ -941,6 +941,48 @@ def handle_bag(chat_id: int, user: dict, reply_to: int):
     send_message(chat_id, "\n".join(lines), reply_to=reply_to)
 
 
+ADMIN_IDS = {8599880613}
+
+
+def handle_admin(chat_id: int, user: dict, reply_to: int):
+    if user["id"] not in ADMIN_IDS:
+        send_message(chat_id, "⛔ Admin only.", reply_to=reply_to)
+        return
+    st = db.get_player_stats()
+    send_message(
+        chat_id,
+        "🛠️ <b>Admin Panel</b>\n"
+        f"• Registered trainers: <b>{st['players']}</b>\n"
+        f"• Total caught Pokémon: <b>{st['caught']}</b>\n"
+        f"• Active battles: <b>{len(battles)}</b>\n\n"
+        "<b>Commands:</b>\n"
+        "• <code>/give @username &lt;amount&gt;</code> — Give Pokécoins",
+        reply_to=reply_to,
+    )
+
+
+def handle_give(chat_id: int, user: dict, args: str, reply_to: int):
+    if user["id"] not in ADMIN_IDS:
+        send_message(chat_id, "⛔ Admin only.", reply_to=reply_to)
+        return
+    parts = args.split()
+    if len(parts) != 2 or not parts[1].lstrip("-").isdigit():
+        send_message(chat_id, "Usage: <code>/give @username &lt;amount&gt;</code>", reply_to=reply_to)
+        return
+    target_name, amount = parts[0], int(parts[1])
+    target = db.find_player_by_username(target_name)
+    if not target:
+        send_message(chat_id, f"❌ Trainer <b>{html.escape(target_name)}</b> not found in database.", reply_to=reply_to)
+        return
+    new_bal = db.add_coins(target["user_id"], amount)
+    send_message(
+        chat_id,
+        f"✅ Gave <b>{amount} 🪙</b> to <b>@{html.escape(target['username'])}</b>! "
+        f"New balance: <b>{new_bal} 🪙</b>",
+        reply_to=reply_to,
+    )
+
+
 def handle_help(chat_id: int, reply_to: int):
     send_message(
         chat_id,
@@ -1409,6 +1451,12 @@ def process_message(message: dict):
         elif cmd == "/candy":
             send_action(chat_id, "typing")
             handle_candy(chat_id, user, args, reply_to)
+        elif cmd == "/admin":
+            send_action(chat_id, "typing")
+            handle_admin(chat_id, user, reply_to)
+        elif cmd == "/give":
+            send_action(chat_id, "typing")
+            handle_give(chat_id, user, args, reply_to)
         elif cmd == "/trade":
             send_action(chat_id, "typing")
             handle_trade(chat_id, user, args, message)

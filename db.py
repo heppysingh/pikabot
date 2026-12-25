@@ -306,6 +306,23 @@ def update_pokemon_progress(
         c.commit()
 
 
+def find_player_by_username(username: str):
+    clean = username.lstrip("@").strip().lower()
+    with _conn() as c:
+        row = c.execute(
+            "SELECT * FROM players WHERE LOWER(username) = ?",
+            (clean,),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def get_player_stats() -> dict:
+    with _conn() as c:
+        players = c.execute("SELECT COUNT(*) AS cnt FROM players").fetchone()["cnt"]
+        caught = c.execute("SELECT COUNT(*) AS cnt FROM caught").fetchone()["cnt"]
+        return {"players": players, "caught": caught}
+
+
 def get_coins(user_id: int) -> int:
     with _conn() as c:
         row = c.execute("SELECT coins FROM players WHERE user_id = ?", (user_id,)).fetchone()
