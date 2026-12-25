@@ -279,6 +279,11 @@ def render_battle(battle: dict, log: str = "") -> tuple[str, dict]:
 
     bid = battle["id"]
     moves = turn_mon["moves"]
+    end_btn = (
+        {"text": "🏃 Run", "callback_data": f"b:{bid}:ff"}
+        if battle.get("is_wild")
+        else {"text": "🏳️ Forfeit", "callback_data": f"b:{bid}:ff"}
+    )
     keyboard = {
         "inline_keyboard": [
             [
@@ -291,7 +296,7 @@ def render_battle(battle: dict, log: str = "") -> tuple[str, dict]:
             ],
             [
                 {"text": "🔄 Switch", "callback_data": f"b:{bid}:sw"},
-                {"text": "🏳️ Forfeit", "callback_data": f"b:{bid}:ff"},
+                end_btn,
             ],
         ]
     }
@@ -458,6 +463,29 @@ def handle_info(chat_id: int, user: dict, args: str, reply_to: int):
     send_sprite(chat_id, m["pokemon_id"], caption, is_shiny=bool(m["is_shiny"]), reply_to=reply_to)
 
 
+def _prompt_next_pokemon(chat_id: int, message_id: int, battle: dict, side_key: str, log: str):
+    """If side has >1 alive Pokemon, let them pick which one to send out; otherwise auto-send."""
+    side = battle[side_key]
+    alive = [(i, m) for i, m in enumerate(side["team"]) if m["battle_hp"] > 0]
+    if len(alive) == 1:
+        idx, m = alive[0]
+        side["active_idx"] = idx
+        battle["turn"] = side_key
+        log += f"\n{side['name']} sent out {m['name']}!"
+        text, kb = render_battle(battle, log=log)
+        update_battle_scene(chat_id, message_id, battle, text, reply_markup=kb)
+        return
+
+    bid = battle["id"]
+    battle["awaiting_pick"] = side_key
+    buttons = [
+        [{"text": f"{m['name']} (Lv.{m['level']}, {m['battle_hp']}/{m['max_hp']} HP)", "callback_data": f"b:{bid}:pick:{side_key}:{i}"}]
+        for i, m in alive
+    ]
+    text = f"⚔️ <b>Battle</b>\n\n<i>{log}</i>\n\n👉 <b>{side['name']}</b>, choose your next Pokémon:"
+    update_battle_scene(chat_id, message_id, battle, text, reply_markup={"inline_keyboard": buttons})
+
+
 def _run_wild_turn(chat_id: int, message_id: int, battle: dict, prev_log: str):
     """Execute the wild Pokemon's counter-attack turn automatically."""
     wild_side = battle["p2"]
@@ -498,10 +526,7 @@ def _run_wild_turn(chat_id: int, message_id: int, battle: dict, prev_log: str):
             )
             return
         player_side["active_idx"] = next_idx
-        log += f"\n{player_side['name']} sent out {active_mon(player_side)['name']}!"
-        battle["turn"] = "p1"
-        text, kb = render_battle(battle, log=log)
-        update_battle_scene(chat_id, message_id, battle, text, reply_markup=kb)
+        _prompt_next_pokemon(chat_id, message_id, battle, "p1", log)
         return
 
     battle["turn"] = "p1"
@@ -711,6 +736,24 @@ def handle_callback(cb: dict):
         turn_side = battle[turn_key]
         opp_side = battle[opp_key]
 
+        if action == "pick":
+            side_key = parts[3]
+            idx = int(parts[4])
+            side = battle[side_key]
+            if user["id"] != side["id"]:
+                answer_callback(cb_id, "Only that trainer can choose their next Pokémon!", show_alert=True)
+                return
+            if side["team"][idx]["battle_hp"] <= 0:
+                answer_callback(cb_id, "That Pokémon has fainted!", show_alert=True)
+                return
+            side["active_idx"] = idx
+            battle.pop("awaiting_pick", None)
+            battle["turn"] = side_key
+            answer_callback(cb_id)
+            text, kb = render_battle(battle, log=f"{side['name']} sent out {active_mon(side)['name']}!")
+            update_battle_scene(chat_id, message_id, battle, text, reply_markup=kb)
+            return
+
         if user["id"] != turn_side["id"]:
             answer_callback(cb_id, "It's not your turn!", show_alert=True)
             return
@@ -718,6 +761,16 @@ def handle_callback(cb: dict):
         is_photo = battle.get("is_photo", False)
 
         if action == "ff":
+            if battle.get("is_wild"):
+                del battles[bid]
+                answer_callback(cb_id, "You ran away!")
+                edit_message(
+                    chat_id,
+                    message_id,
+                    f"🏃 <b>{turn_side['name']}</b> ran away from the wild Pokémon!",
+                    is_photo=is_photo,
+                )
+                return
             db.record_pvp_result(opp_side["id"], turn_side["id"])
             del battles[bid]
             answer_callback(cb_id, "You forfeited.")
@@ -815,10 +868,7 @@ def handle_callback(cb: dict):
                     )
                     return
                 opp_side["active_idx"] = next_idx
-                log += f"\n{opp_side['name']} sent out {active_mon(opp_side)['name']}!"
-                battle["turn"] = opp_key
-                text, kb = render_battle(battle, log=log)
-                update_battle_scene(chat_id, message_id, battle, text, reply_markup=kb)
+                _prompt_next_pokemon(chat_id, message_id, battle, opp_key, log)
                 return
 
             if battle.get("is_wild"):
