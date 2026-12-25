@@ -84,6 +84,37 @@ def edit_message(chat_id: int, message_id: int, text: str, reply_markup: dict | 
     return tg("editMessageText", payload)
 
 
+def update_battle_scene(chat_id: int, message_id: int, battle: dict, text: str, reply_markup: dict | None = None):
+    """Replace the battle message's photo with an updated scene image (e.g. after a switch/KO)."""
+    if not battle.get("is_photo"):
+        edit_message(chat_id, message_id, text, reply_markup=reply_markup, is_photo=False)
+        return
+    try:
+        m1 = active_mon(battle["p1"])
+        m2 = active_mon(battle["p2"])
+        img_buf = battle_image.build_battle_image(m1, m2)
+        if img_buf:
+            media = {
+                "type": "photo",
+                "media": "attach://battle_photo",
+                "caption": text,
+                "parse_mode": "HTML",
+            }
+            payload = {
+                "chat_id": chat_id,
+                "message_id": message_id,
+                "media": json.dumps(media),
+            }
+            if reply_markup:
+                payload["reply_markup"] = json.dumps(reply_markup)
+            res = tg("editMessageMedia", payload, files={"battle_photo": ("battle.png", img_buf, "image/png")})
+            if res.get("ok"):
+                return
+    except Exception as e:
+        print(f"[BATTLE IMG UPDATE ERROR] {e}", flush=True)
+    edit_message(chat_id, message_id, text, reply_markup=reply_markup, is_photo=True)
+
+
 def answer_callback(callback_id: str, text: str = "", show_alert: bool = False):
     tg("answerCallbackQuery", {"callback_query_id": callback_id, "text": text, "show_alert": show_alert})
 
@@ -616,7 +647,7 @@ def handle_callback(cb: dict):
             new_mon = active_mon(turn_side)
             answer_callback(cb_id)
             text, kb = render_battle(battle, log=f"{turn_side['name']} switched to {new_mon['name']}!")
-            edit_message(chat_id, message_id, text, reply_markup=kb, is_photo=is_photo)
+            update_battle_scene(chat_id, message_id, battle, text, reply_markup=kb)
             return
 
         if action in ("mv", "atk"):
@@ -657,15 +688,19 @@ def handle_callback(cb: dict):
                 if next_idx is None:
                     db.record_pvp_result(turn_side["id"], opp_side["id"])
                     del battles[bid]
-                    edit_message(
+                    update_battle_scene(
                         chat_id,
                         message_id,
+                        battle,
                         f"⚔️ <b>PvP Battle Over!</b>\n\n<i>{log}</i>\n\n🏆 <b>{turn_side['name']}</b> defeated <b>{opp_side['name']}</b>!",
-                        is_photo=is_photo,
                     )
                     return
                 opp_side["active_idx"] = next_idx
                 log += f"\n{opp_side['name']} sent out {active_mon(opp_side)['name']}!"
+                battle["turn"] = opp_key
+                text, kb = render_battle(battle, log=log)
+                update_battle_scene(chat_id, message_id, battle, text, reply_markup=kb)
+                return
 
             battle["turn"] = opp_key
             text, kb = render_battle(battle, log=log)
