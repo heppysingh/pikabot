@@ -79,6 +79,21 @@ def get_moves_for_types(types: list[str], level: int = 10) -> list[dict]:
     return moves
 
 
+def learnable_move_at_level(types: list[str], level: int) -> dict | None:
+    """Return a new move unlocked at specific milestone levels, if any."""
+    milestones = {10: 1, 16: 2, 24: 3, 32: 2, 40: 3}
+    idx = milestones.get(level)
+    if idx is None:
+        return None
+    t1 = types[0].lower() if types else "normal"
+    t2 = types[1].lower() if len(types) > 1 else None
+    # Alternate primary/secondary type on later milestones
+    move_type = t2 if (t2 and level in (16, 32) and t2 in TYPE_MOVES) else t1
+    pool = TYPE_MOVES.get(move_type, TYPE_MOVES["normal"])
+    m = pool[min(idx, len(pool) - 1)]
+    return {"name": m[0], "type": move_type, "power": m[1], "accuracy": m[2]}
+
+
 # Gen 1 level-based evolutions: pokemon_id -> (min_level, evolves_to_id)
 EVOLUTIONS = {
     1: (16, 2),    # Bulbasaur -> Ivysaur

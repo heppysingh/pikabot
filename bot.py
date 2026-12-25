@@ -27,6 +27,7 @@ def _get_session() -> requests.Session:
 _spawn_lock = threading.Lock()
 message_counters: dict[int, int] = {}
 battles: dict[str, dict] = {}
+pending_moves: dict[str, dict] = {}
 
 
 def tg(method: str, payload: dict | None = None, files: dict | None = None):
@@ -196,8 +197,43 @@ def ensure_starter(chat_id: int, user: dict, reply_to: int | None = None) -> dic
     return base
 
 
-def grant_xp_and_evolve(mon: dict, gained_xp: int) -> list[str]:
-    """Award XP to a Pokemon, handle level-ups and evolutions, persist to DB."""
+def _prompt_learn_move(chat_id: int, owner_id: int, mon: dict, new_move: dict):
+    """If Pokemon has <4 moves, learn immediately; otherwise send replace-move prompt."""
+    current = mon.get("moves") or []
+    if any(m["name"].lower() == new_move["name"].lower() for m in current):
+        return
+    if len(current) < 4:
+        current.append(new_move)
+        mon["moves"] = current
+        if mon.get("id"):
+            db.update_pokemon_moves(mon["id"], json.dumps(current))
+        send_message(chat_id, f"📘 <b>{html.escape(mon['name'])}</b> learned <b>{html.escape(new_move['name'])}</b>!")
+        return
+
+    token = uuid.uuid4().hex[:8]
+    pending_moves[token] = {
+        "owner_id": owner_id,
+        "mon_id": mon["id"],
+        "mon_name": mon["name"],
+        "moves": list(current),
+        "new_move": new_move,
+    }
+    buttons = [
+        [{"text": f"Replace {m['name']} ({m['type'].capitalize()}, {m['power']})", "callback_data": f"lrn:{token}:{i}"}]
+        for i, m in enumerate(current)
+    ]
+    buttons.append([{"text": "❌ Don't learn", "callback_data": f"lrn:{token}:skip"}])
+    send_message(
+        chat_id,
+        f"📘 <b>{html.escape(mon['name'])}</b> wants to learn <b>{html.escape(new_move['name'])}</b> "
+        f"({new_move['type'].capitalize()}, Power {new_move['power']})!\n"
+        f"It already knows 4 moves. Which move should be forgotten?",
+        reply_markup={"inline_keyboard": buttons},
+    )
+
+
+def grant_xp_and_evolve(mon: dict, gained_xp: int, chat_id: int | None = None, owner_id: int | None = None) -> list[str]:
+    """Award XP to a Pokemon, handle level-ups, evolutions, and new move prompts."""
     msgs = [f"✨ {mon['name']} gained <b>{gained_xp} XP</b>!"]
     pid = mon["pokemon_id"]
     name = mon["name"]
@@ -205,6 +241,7 @@ def grant_xp_and_evolve(mon: dict, gained_xp: int) -> list[str]:
     xp = (mon.get("xp") or 0) + gained_xp
     leveled_up = False
     evolved = False
+    new_moves_unlocked = []
 
     while level < 100 and xp >= game_data.xp_for_next_level(level):
         xp -= game_data.xp_for_next_level(level)
@@ -223,6 +260,12 @@ def grant_xp_and_evolve(mon: dict, gained_xp: int) -> list[str]:
             evolved = True
             msgs.append(f"🎊 <b>{old_name}</b> evolved into <b>{name}</b>!")
 
+        # Check move unlock at this level
+        cur_types = pokedex.get_pokemon(pid).get("types", ["normal"])
+        unlocked = game_data.learnable_move_at_level(cur_types, level)
+        if unlocked:
+            new_moves_unlocked.append(unlocked)
+
     if leveled_up or evolved:
         base = pokedex.get_pokemon(pid)
         stats = pokedex.calc_stats(base, level)
@@ -234,7 +277,6 @@ def grant_xp_and_evolve(mon: dict, gained_xp: int) -> list[str]:
         mon["def"] = stats["def"]
         mon["spd"] = stats["spd"]
         mon["types"] = base.get("types", ["normal"])
-        mon["moves"] = game_data.get_moves_for_types(mon["types"], level)
     else:
         stats = {
             "max_hp": mon["max_hp"],
@@ -245,6 +287,10 @@ def grant_xp_and_evolve(mon: dict, gained_xp: int) -> list[str]:
 
     mon["xp"] = xp
     db.update_pokemon_progress(mon["id"], pid, name, level, xp, stats)
+
+    if chat_id and owner_id and mon.get("id"):
+        for nm in new_moves_unlocked:
+            _prompt_learn_move(chat_id, owner_id, mon, nm)
     return msgs
 
 
@@ -252,7 +298,20 @@ def _prepare_battle_team(team: list[dict]) -> list[dict]:
     for m in team:
         base = pokedex.get_pokemon(m["pokemon_id"])
         m["types"] = base.get("types", ["normal"])
-        m["moves"] = game_data.get_moves_for_types(m["types"], m["level"])
+        saved_moves = []
+        raw_moves = m.get("moves") or ""
+        if raw_moves:
+            try:
+                parsed = json.loads(raw_moves)
+                if isinstance(parsed, list) and len(parsed) > 0:
+                    saved_moves = parsed[:4]
+            except (TypeError, json.JSONDecodeError):
+                pass
+        if not saved_moves:
+            saved_moves = game_data.get_moves_for_types(m["types"], m["level"])
+            if m.get("id"):
+                db.update_pokemon_moves(m["id"], json.dumps(saved_moves))
+        m["moves"] = saved_moves
         m["battle_hp"] = m["max_hp"]
         m["xp"] = m.get("xp") or 0
     return team
@@ -738,6 +797,38 @@ def handle_callback(cb: dict):
         send_sprite(chat_id, base["id"], f"Welcome, <b>{base['name']}</b>!")
         return
 
+    # Move learning / replacement prompt
+    if data.startswith("lrn:"):
+        _, token, choice = data.split(":")
+        pm = pending_moves.get(token)
+        if not pm:
+            answer_callback(cb_id, "This move prompt has expired.", show_alert=True)
+            return
+        if user["id"] != pm["owner_id"]:
+            answer_callback(cb_id, "This move prompt is for another trainer!", show_alert=True)
+            return
+        pending_moves.pop(token, None)
+        if choice == "skip":
+            answer_callback(cb_id, "Skipped.")
+            edit_message(
+                chat_id,
+                message_id,
+                f"📘 <b>{html.escape(pm['mon_name'])}</b> did not learn <b>{html.escape(pm['new_move']['name'])}</b>.",
+            )
+            return
+        idx = int(choice)
+        old_move = pm["moves"][idx]
+        pm["moves"][idx] = pm["new_move"]
+        db.update_pokemon_moves(pm["mon_id"], json.dumps(pm["moves"]))
+        answer_callback(cb_id, f"Learned {pm['new_move']['name']}!")
+        edit_message(
+            chat_id,
+            message_id,
+            f"📘 <b>{html.escape(pm['mon_name'])}</b> forgot <b>{html.escape(old_move['name'])}</b> "
+            f"and learned <b>{html.escape(pm['new_move']['name'])}</b>!",
+        )
+        return
+
     # PvP battle actions
     if data.startswith("b:"):
         parts = data.split(":")
@@ -869,7 +960,12 @@ def handle_callback(cb: dict):
 
             if def_mon["battle_hp"] <= 0:
                 log += f"\n💀 {def_mon['name']} fainted!"
-                xp_msgs = grant_xp_and_evolve(atk_mon, game_data.xp_gain_for_ko(def_mon["level"]))
+                xp_msgs = grant_xp_and_evolve(
+                    atk_mon,
+                    game_data.xp_gain_for_ko(def_mon["level"]),
+                    chat_id=chat_id,
+                    owner_id=turn_side["id"],
+                )
                 log += "\n" + " ".join(xp_msgs)
 
                 next_idx = find_next_alive(opp_side)

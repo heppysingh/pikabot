@@ -61,6 +61,8 @@ def init_db():
         cols = [r["name"] for r in c.execute("PRAGMA table_info(caught)").fetchall()]
         if "xp" not in cols:
             c.execute("ALTER TABLE caught ADD COLUMN xp INTEGER DEFAULT 0")
+        if "moves" not in cols:
+            c.execute("ALTER TABLE caught ADD COLUMN moves TEXT DEFAULT ''")
         c.commit()
 
 
@@ -251,6 +253,12 @@ def get_active_spawn(chat_id: int):
 def clear_spawn(chat_id: int):
     with _conn() as c:
         c.execute("UPDATE spawns SET active = 0 WHERE chat_id = ?", (chat_id,))
+        c.commit()
+
+
+def update_pokemon_moves(caught_id: int, moves_json: str):
+    with _conn() as c:
+        c.execute("UPDATE caught SET moves = ? WHERE id = ?", (moves_json, caught_id))
         c.commit()
 
 
