@@ -458,6 +458,120 @@ def handle_info(chat_id: int, user: dict, args: str, reply_to: int):
     send_sprite(chat_id, m["pokemon_id"], caption, is_shiny=bool(m["is_shiny"]), reply_to=reply_to)
 
 
+def _run_wild_turn(chat_id: int, message_id: int, battle: dict, prev_log: str):
+    """Execute the wild Pokemon's counter-attack turn automatically."""
+    wild_side = battle["p2"]
+    player_side = battle["p1"]
+    atk_mon = active_mon(wild_side)
+    def_mon = active_mon(player_side)
+    move = random.choice(atk_mon["moves"])
+
+    dmg, crit, missed, eff = calc_move_damage(atk_mon, def_mon, move)
+    if missed:
+        wlog = f"Wild {atk_mon['name']} used {move['name']}, but it missed!"
+    elif eff == 0.0:
+        wlog = f"Wild {atk_mon['name']} used {move['name']}! No effect on {def_mon['name']}!"
+    else:
+        def_mon["battle_hp"] = max(0, def_mon["battle_hp"] - dmg)
+        extras = []
+        if eff >= 2.0:
+            extras.append("Super effective!")
+        elif eff <= 0.5:
+            extras.append("Not very effective...")
+        if crit:
+            extras.append("CRITICAL HIT!")
+        extra_txt = (" " + " ".join(extras)) if extras else ""
+        wlog = f"Wild {atk_mon['name']} used {move['name']} for {dmg} dmg!{extra_txt}"
+
+    log = (prev_log + "\n" + wlog).strip()
+
+    if def_mon["battle_hp"] <= 0:
+        log += f"\n💀 {def_mon['name']} fainted!"
+        next_idx = find_next_alive(player_side)
+        if next_idx is None:
+            del battles[battle["id"]]
+            update_battle_scene(
+                chat_id,
+                message_id,
+                battle,
+                f"⚔️ <b>Wild Battle Over!</b>\n\n<i>{log}</i>\n\nWild <b>{atk_mon['name']}</b> won!",
+            )
+            return
+        player_side["active_idx"] = next_idx
+        log += f"\n{player_side['name']} sent out {active_mon(player_side)['name']}!"
+        battle["turn"] = "p1"
+        text, kb = render_battle(battle, log=log)
+        update_battle_scene(chat_id, message_id, battle, text, reply_markup=kb)
+        return
+
+    battle["turn"] = "p1"
+    text, kb = render_battle(battle, log=log)
+    edit_message(chat_id, message_id, text, reply_markup=kb, is_photo=battle.get("is_photo", False))
+
+
+def handle_wild(chat_id: int, user: dict, reply_to: int):
+    ensure_starter(chat_id, user, reply_to=reply_to)
+    t1 = _prepare_battle_team(db.get_team(user["id"]))
+    if not t1:
+        send_message(chat_id, "You have no Pokémon in your team! Use /start or /addteam.", reply_to=reply_to)
+        return
+
+    lead_level = t1[0]["level"]
+    wild_level = max(2, lead_level + random.randint(-5, 5))
+    info, _, is_shiny = pokedex.random_wild_pokemon()
+    stats = pokedex.calc_stats(info, wild_level)
+    wild_mon = {
+        "id": None,
+        "pokemon_id": info["id"],
+        "name": info["name"],
+        "level": wild_level,
+        "max_hp": stats["max_hp"],
+        "atk": stats["atk"],
+        "def": stats["def"],
+        "spd": stats["spd"],
+        "is_shiny": 1 if is_shiny else 0,
+        "types": info.get("types", ["normal"]),
+        "moves": game_data.get_moves_for_types(info.get("types", ["normal"]), wild_level),
+        "battle_hp": stats["max_hp"],
+        "xp": 0,
+    }
+
+    bid = uuid.uuid4().hex[:8]
+    battle = {
+        "id": bid,
+        "chat_id": chat_id,
+        "is_wild": True,
+        "p1": {"id": user["id"], "name": user_label(user), "team": t1, "active_idx": 0},
+        "p2": {"id": 0, "name": f"Wild {wild_mon['name']}", "team": [wild_mon], "active_idx": 0},
+        "turn": "p1",
+        "is_photo": False,
+    }
+    battles[bid] = battle
+
+    shiny_tag = " ✨" if is_shiny else ""
+    text, kb = render_battle(battle, log=f"A wild {wild_mon['name']}{shiny_tag} (Lv.{wild_level}) appeared!")
+    try:
+        img_buf = battle_image.build_battle_image(t1[0], wild_mon)
+        if img_buf:
+            res = tg(
+                "sendPhoto",
+                {
+                    "chat_id": chat_id,
+                    "caption": text,
+                    "parse_mode": "HTML",
+                    "reply_to_message_id": reply_to,
+                    "reply_markup": json.dumps(kb),
+                },
+                files={"photo": ("battle.png", img_buf, "image/png")},
+            )
+            if res.get("ok"):
+                battle["is_photo"] = True
+                return
+    except Exception as e:
+        print(f"[WILD IMG ERROR] {e}", flush=True)
+    send_message(chat_id, text, reply_to=reply_to, reply_markup=kb)
+
+
 def handle_duel(chat_id: int, user: dict, message: dict):
     reply = message.get("reply_to_message")
     reply_to = message["message_id"]
@@ -643,10 +757,14 @@ def handle_callback(cb: dict):
                 answer_callback(cb_id, "That Pokémon has fainted!", show_alert=True)
                 return
             turn_side["active_idx"] = idx
-            battle["turn"] = opp_key
             new_mon = active_mon(turn_side)
             answer_callback(cb_id)
-            text, kb = render_battle(battle, log=f"{turn_side['name']} switched to {new_mon['name']}!")
+            log = f"{turn_side['name']} switched to {new_mon['name']}!"
+            if battle.get("is_wild"):
+                _run_wild_turn(chat_id, message_id, battle, log)
+                return
+            battle["turn"] = opp_key
+            text, kb = render_battle(battle, log=log)
             update_battle_scene(chat_id, message_id, battle, text, reply_markup=kb)
             return
 
@@ -686,13 +804,14 @@ def handle_callback(cb: dict):
 
                 next_idx = find_next_alive(opp_side)
                 if next_idx is None:
-                    db.record_pvp_result(turn_side["id"], opp_side["id"])
+                    if not battle.get("is_wild"):
+                        db.record_pvp_result(turn_side["id"], opp_side["id"])
                     del battles[bid]
                     update_battle_scene(
                         chat_id,
                         message_id,
                         battle,
-                        f"⚔️ <b>PvP Battle Over!</b>\n\n<i>{log}</i>\n\n🏆 <b>{turn_side['name']}</b> defeated <b>{opp_side['name']}</b>!",
+                        f"⚔️ <b>Battle Over!</b>\n\n<i>{log}</i>\n\n🏆 <b>{turn_side['name']}</b> defeated <b>{opp_side['name']}</b>!",
                     )
                     return
                 opp_side["active_idx"] = next_idx
@@ -700,6 +819,10 @@ def handle_callback(cb: dict):
                 battle["turn"] = opp_key
                 text, kb = render_battle(battle, log=log)
                 update_battle_scene(chat_id, message_id, battle, text, reply_markup=kb)
+                return
+
+            if battle.get("is_wild"):
+                _run_wild_turn(chat_id, message_id, battle, log)
                 return
 
             battle["turn"] = opp_key
@@ -756,6 +879,9 @@ def process_message(message: dict):
         elif cmd in ("/duel", "/pvp"):
             send_action(chat_id, "typing")
             handle_duel(chat_id, user, message)
+        elif cmd == "/wild":
+            send_action(chat_id, "upload_photo")
+            handle_wild(chat_id, user, reply_to)
         elif cmd == "/leaderboard":
             send_action(chat_id, "typing")
             handle_leaderboard(chat_id, reply_to)
@@ -791,6 +917,7 @@ def register_commands():
         {"command": "removeteam", "description": "Remove a Pokémon from your team"},
         {"command": "info", "description": "View stats & sprite for a Pokémon"},
         {"command": "duel", "description": "Reply to a trainer to start PvP"},
+        {"command": "wild", "description": "Battle a wild Pokémon to gain XP"},
         {"command": "leaderboard", "description": "Top trainers by wins & caught"},
         {"command": "help", "description": "Show command list"},
     ]
