@@ -620,8 +620,9 @@ def handle_team(chat_id: int, user: dict, reply_to: int):
     lines = [f"👥 <b>{user_label(user)}'s Team ({len(team)}/{config.MAX_TEAM_SIZE}):</b>"]
     for i, m in enumerate(team, 1):
         shiny = " ✨" if m["is_shiny"] else ""
+        lead = " ⭐ LEAD" if i == 1 else ""
         lines.append(
-            f"{i}. <b>{html.escape(m['name'])}{shiny}</b> (Lv.{m['level']}) — "
+            f"{i}. <b>{html.escape(m['name'])}{shiny}</b> (Lv.{m['level']}){lead} — "
             f"HP:{m['max_hp']} ATK:{m['atk']} DEF:{m['def']} SPD:{m['spd']} [<code>#{m['id']}</code>]"
         )
     caption = "\n".join(lines)
@@ -651,7 +652,7 @@ def handle_box(chat_id: int, user: dict, reply_to: int):
     if not box:
         send_message(chat_id, "Your box is empty! Use /start or /catch to collect Pokémon.", reply_to=reply_to)
         return
-    in_team = [m for m in box if m["in_team"]]
+    in_team = db.get_team(user["id"])
     in_box = [m for m in box if not m["in_team"]]
     lines = [f"📦 <b>{user_label(user)}'s Pokémon</b>"]
     if in_team:
