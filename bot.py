@@ -655,16 +655,17 @@ def handle_box(chat_id: int, user: dict, reply_to: int):
     in_box = [m for m in box if not m["in_team"]]
     lines = [f"📦 <b>{user_label(user)}'s Pokémon</b>"]
     if in_team:
-        lines.append("\n<b>Team:</b>")
-        for m in in_team:
+        lines.append("\n<b>Team (slot 1 leads /wild ±3 lv):</b>")
+        for i, m in enumerate(in_team, 1):
             shiny = " ✨" if m["is_shiny"] else ""
-            lines.append(f"• <code>#{m['id']}</code> <b>{html.escape(m['name'])}{shiny}</b> Lv.{m['level']}")
+            lead = " ⭐ LEAD" if i == 1 else ""
+            lines.append(f"• <code>#{m['id']}</code> <b>{html.escape(m['name'])}{shiny}</b> Lv.{m['level']}{lead}")
     if in_box:
         lines.append("\n<b>Box:</b>")
         for m in in_box:
             shiny = " ✨" if m["is_shiny"] else ""
             lines.append(f"• <code>#{m['id']}</code> <b>{html.escape(m['name'])}{shiny}</b> Lv.{m['level']}")
-    lines.append("\nUse <code>/swap &lt;team_id&gt; &lt;box_id&gt;</code>, <code>/addteam &lt;id&gt;</code>, <code>/removeteam &lt;id&gt;</code>, or <code>/info &lt;id&gt;</code>.")
+    lines.append("\nUse <code>/swap &lt;id1&gt; &lt;id2&gt;</code> (team↔box or team↔team to change lead), <code>/addteam &lt;id&gt;</code>, <code>/removeteam &lt;id&gt;</code>, or <code>/info &lt;id&gt;</code>.")
     send_message(chat_id, "\n".join(lines), reply_to=reply_to)
 
 
@@ -1229,7 +1230,7 @@ def handle_help(chat_id: int, reply_to: int):
         "🎮 <b>PokéBot Commands</b>\n"
         "/start — Meet Professor Oak, pick gender &amp; starter\n"
         "/catch &lt;name&gt; — Catch the wild Pokémon in chat (alias: /c)\n"
-        "/wild — Battle &amp; catch a wild Pokémon scaled to your level\n"
+        "/wild — Battle &amp; catch a wild Pokémon (±3 lv of your lead)\n"
         "/gym — Challenge the next Kanto Gym Leader\n"
         "/elite — Challenge the Kanto Elite Four &amp; Champion (8 badges)\n"
         "/badges — View your earned Kanto badges &amp; progress\n"
@@ -1237,7 +1238,7 @@ def handle_help(chat_id: int, reply_to: int):
         "/trade &lt;my_id&gt; &lt;their_id&gt; (reply) — Trade Pokémon (with trade evolutions!)\n"
         "/team — View your active team (with mini sprites)\n"
         "/box — View your Team &amp; Box Pokémon IDs\n"
-        "/swap &lt;team_id&gt; &lt;box_id&gt; — Swap team &amp; box Pokémon\n"
+        "/swap &lt;id1&gt; &lt;id2&gt; — Swap team↔box or team↔team (set lead)\n"
         "/addteam &lt;id&gt; — Add Pokémon to your team\n"
         "/removeteam &lt;id&gt; — Remove Pokémon from your team\n"
         "/info &lt;id&gt; — View Pokémon stats &amp; sprite\n"
