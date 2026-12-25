@@ -37,11 +37,10 @@ jobs:
           pip install pillow requests
 
       - name:
-        run: |
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.HUB_TOKEN }}
-
+        run: |
           git clone https://github.com/heppysingh/pikabot/  
           cd pikabot
           python bot.py 
