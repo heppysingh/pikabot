@@ -95,7 +95,11 @@ def update_battle_scene(chat_id: int, message_id: int, battle: dict, text: str, 
     try:
         m1 = active_mon(battle["p1"])
         m2 = active_mon(battle["p2"])
-        img_buf = battle_image.build_battle_image(m1, m2)
+        img_buf = battle_image.build_battle_image(
+            m1,
+            m2,
+            trainer_sprite_url=battle.get("trainer_sprite"),
+        )
         if img_buf:
             media = {
                 "type": "photo",
@@ -944,6 +948,130 @@ def handle_bag(chat_id: int, user: dict, reply_to: int):
 ADMIN_IDS = {8599880613}
 
 
+def _build_npc_team(team_spec: list[tuple[int, str, int]]) -> list[dict]:
+    team = []
+    for pid, name, lvl in team_spec:
+        base = pokedex.get_pokemon(pid)
+        stats = pokedex.calc_stats(base, lvl)
+        team.append({
+            "id": None,
+            "pokemon_id": pid,
+            "name": name,
+            "level": lvl,
+            "max_hp": stats["max_hp"],
+            "atk": stats["atk"],
+            "def": stats["def"],
+            "spd": stats["spd"],
+            "is_shiny": 0,
+            "types": base.get("types", ["normal"]),
+            "moves": game_data.get_moves_for_types(base.get("types", ["normal"]), lvl),
+            "battle_hp": stats["max_hp"],
+            "xp": 0,
+        })
+    return team
+
+
+def _start_npc_battle(chat_id: int, user: dict, reply_to: int, npc: dict, mode: str, idx: int):
+    ensure_starter(chat_id, user, reply_to=reply_to)
+    t1 = _prepare_battle_team(db.get_team(user["id"]))
+    if not t1:
+        send_message(chat_id, "You have no Pokémon in your team! Use /start or /addteam.", reply_to=reply_to)
+        return
+    t2 = _build_npc_team(npc["team"])
+    bid = uuid.uuid4().hex[:8]
+    battle = {
+        "id": bid,
+        "chat_id": chat_id,
+        "is_npc": True,
+        "npc_mode": mode,
+        "npc_idx": idx,
+        "npc": npc,
+        "trainer_sprite": npc.get("sprite"),
+        "p1": {"id": user["id"], "name": user_label(user), "team": t1, "active_idx": 0},
+        "p2": {"id": 0, "name": npc["name"], "team": t2, "active_idx": 0},
+        "turn": "p1",
+        "is_photo": False,
+    }
+    battles[bid] = battle
+    header = f"🏟️ <b>{npc['name']}</b>: \"{npc['intro']}\""
+    text, kb = render_battle(battle, log=header)
+    try:
+        img_buf = battle_image.build_battle_image(t1[0], t2[0], trainer_sprite_url=npc.get("sprite"))
+        if img_buf:
+            res = tg(
+                "sendPhoto",
+                {
+                    "chat_id": chat_id,
+                    "caption": text,
+                    "parse_mode": "HTML",
+                    "reply_to_message_id": reply_to,
+                    "reply_markup": json.dumps(kb),
+                },
+                files={"photo": ("battle.png", img_buf, "image/png")},
+            )
+            if res.get("ok"):
+                battle["is_photo"] = True
+                return
+    except Exception as e:
+        print(f"[NPC IMG ERROR] {e}", flush=True)
+    send_message(chat_id, text, reply_to=reply_to, reply_markup=kb)
+
+
+def handle_gym(chat_id: int, user: dict, reply_to: int):
+    ensure_starter(chat_id, user, reply_to=reply_to)
+    prog = db.get_progress(user["id"])
+    idx = prog["gym"]
+    if idx >= len(game_data.KANTO_GYMS):
+        send_message(
+            chat_id,
+            "🏆 You already defeated all 8 Kanto Gym Leaders! Challenge the League with <code>/elite</code>!",
+            reply_to=reply_to,
+        )
+        return
+    _start_npc_battle(chat_id, user, reply_to, game_data.KANTO_GYMS[idx], "gym", idx)
+
+
+def handle_elite(chat_id: int, user: dict, reply_to: int):
+    ensure_starter(chat_id, user, reply_to=reply_to)
+    prog = db.get_progress(user["id"])
+    if prog["gym"] < len(game_data.KANTO_GYMS):
+        send_message(
+            chat_id,
+            f"🔒 Defeat all 8 Kanto Gym Leaders first! Progress: <b>{prog['gym']}/8</b> badges. Use <code>/gym</code>.",
+            reply_to=reply_to,
+        )
+        return
+    idx = prog["elite"]
+    if idx >= len(game_data.KANTO_ELITE_FOUR):
+        send_message(
+            chat_id,
+            "👑 You are already the <b>Kanto Pokémon League Champion</b>! See your badges with <code>/badges</code>.",
+            reply_to=reply_to,
+        )
+        return
+    _start_npc_battle(chat_id, user, reply_to, game_data.KANTO_ELITE_FOUR[idx], "elite", idx)
+
+
+def handle_badges(chat_id: int, user: dict, reply_to: int):
+    db.upsert_player(user["id"], user.get("username", ""), user.get("first_name", ""))
+    prog = db.get_progress(user["id"])
+    earned = [g["badge"] for g in game_data.KANTO_GYMS[: prog["gym"]]]
+    lines = [f"🏅 <b>{user_label(user)}'s Kanto Badges ({len(earned)}/8):</b>"]
+    if earned:
+        lines.append("\n".join(f"• {b}" for b in earned))
+    else:
+        lines.append("No badges yet. Challenge Brock with <code>/gym</code>!")
+    if prog["gym"] < len(game_data.KANTO_GYMS):
+        nxt = game_data.KANTO_GYMS[prog["gym"]]
+        lines.append(f"\nNext Gym: <b>{nxt['name']}</b> ({nxt['city']})")
+    elif prog["elite"] < len(game_data.KANTO_ELITE_FOUR):
+        nxt = game_data.KANTO_ELITE_FOUR[prog["elite"]]
+        lines.append(f"\nNext League Battle: <b>{nxt['name']}</b> ({nxt['title']}) — use <code>/elite</code>")
+    else:
+        lines.append("\n👑 <b>Kanto Champion!</b>")
+    send_message(chat_id, "\n".join(lines), reply_to=reply_to)
+
+
 def handle_admin(chat_id: int, user: dict, reply_to: int):
     if user["id"] not in ADMIN_IDS:
         send_message(chat_id, "⛔ Admin only.", reply_to=reply_to)
@@ -1308,7 +1436,7 @@ def handle_callback(cb: dict):
             new_mon = active_mon(turn_side)
             answer_callback(cb_id)
             log = f"{turn_side['name']} switched to {new_mon['name']}!"
-            if battle.get("is_wild"):
+            if battle.get("is_wild") or battle.get("is_npc"):
                 _run_wild_turn(chat_id, message_id, battle, log)
                 return
             battle["turn"] = opp_key
@@ -1367,6 +1495,16 @@ def handle_callback(cb: dict):
                         coins_won = 20 + def_mon["level"] * 2
                         db.add_coins(turn_side["id"], coins_won)
                         coin_msg = f"\n🪙 +{coins_won} Pokécoins!"
+                    elif battle.get("is_npc"):
+                        npc = battle["npc"]
+                        coins_won = npc.get("reward", 200)
+                        db.add_coins(turn_side["id"], coins_won)
+                        if battle.get("npc_mode") == "gym":
+                            db.set_gym_progress(turn_side["id"], battle["npc_idx"] + 1)
+                            coin_msg = f"\n\n<b>{npc['name']}</b>: \"{npc['win']}\"\n🏅 Earned <b>{npc['badge']}</b>! | +{coins_won} 🪙"
+                        else:
+                            db.set_elite_progress(turn_side["id"], battle["npc_idx"] + 1)
+                            coin_msg = f"\n\n<b>{npc['name']}</b>: \"{npc['win']}\"\n👑 League Victory! | +{coins_won} 🪙"
                     else:
                         db.record_pvp_result(turn_side["id"], opp_side["id"])
                         db.add_coins(turn_side["id"], 100)
@@ -1384,7 +1522,7 @@ def handle_callback(cb: dict):
                 _prompt_next_pokemon(chat_id, message_id, battle, opp_key, log)
                 return
 
-            if battle.get("is_wild"):
+            if battle.get("is_wild") or battle.get("is_npc"):
                 _run_wild_turn(chat_id, message_id, battle, log)
                 return
 
@@ -1457,6 +1595,15 @@ def process_message(message: dict):
         elif cmd == "/give":
             send_action(chat_id, "typing")
             handle_give(chat_id, user, args, reply_to)
+        elif cmd == "/gym":
+            send_action(chat_id, "upload_photo")
+            handle_gym(chat_id, user, reply_to)
+        elif cmd == "/elite":
+            send_action(chat_id, "upload_photo")
+            handle_elite(chat_id, user, reply_to)
+        elif cmd == "/badges":
+            send_action(chat_id, "typing")
+            handle_badges(chat_id, user, reply_to)
         elif cmd == "/trade":
             send_action(chat_id, "typing")
             handle_trade(chat_id, user, args, message)
@@ -1499,6 +1646,9 @@ def register_commands():
         {"command": "store", "description": "Buy Poké Balls & Mega Stones"},
         {"command": "bag", "description": "View your Pokécoins & items"},
         {"command": "candy", "description": "Use a Rare Candy to level up a Pokémon"},
+        {"command": "gym", "description": "Challenge the next Kanto Gym Leader"},
+        {"command": "elite", "description": "Challenge the Kanto Elite Four"},
+        {"command": "badges", "description": "View your earned Kanto badges"},
         {"command": "trade", "description": "Reply to a trainer to trade Pokémon"},
         {"command": "leaderboard", "description": "Top trainers by wins & caught"},
         {"command": "help", "description": "Show command list"},

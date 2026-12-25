@@ -76,6 +76,10 @@ def init_db():
         pcols = [r["name"] for r in c.execute("PRAGMA table_info(players)").fetchall()]
         if "coins" not in pcols:
             c.execute("ALTER TABLE players ADD COLUMN coins INTEGER DEFAULT 100")
+        if "gym_progress" not in pcols:
+            c.execute("ALTER TABLE players ADD COLUMN gym_progress INTEGER DEFAULT 0")
+        if "elite_progress" not in pcols:
+            c.execute("ALTER TABLE players ADD COLUMN elite_progress INTEGER DEFAULT 0")
         c.commit()
 
 
@@ -303,6 +307,27 @@ def update_pokemon_progress(
                 caught_id,
             ),
         )
+        c.commit()
+
+
+def get_progress(user_id: int) -> dict:
+    with _conn() as c:
+        row = c.execute(
+            "SELECT COALESCE(gym_progress, 0) AS gym, COALESCE(elite_progress, 0) AS elite FROM players WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()
+        return {"gym": int(row["gym"]), "elite": int(row["elite"])} if row else {"gym": 0, "elite": 0}
+
+
+def set_gym_progress(user_id: int, value: int):
+    with _conn() as c:
+        c.execute("UPDATE players SET gym_progress = ? WHERE user_id = ?", (value, user_id))
+        c.commit()
+
+
+def set_elite_progress(user_id: int, value: int):
+    with _conn() as c:
+        c.execute("UPDATE players SET elite_progress = ? WHERE user_id = ?", (value, user_id))
         c.commit()
 
 
