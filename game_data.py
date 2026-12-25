@@ -158,3 +158,46 @@ def xp_for_next_level(level: int) -> int:
 
 def xp_gain_for_ko(opponent_level: int) -> int:
     return opponent_level * 18 + 15
+
+
+# Store catalog: item_key -> metadata
+STORE_ITEMS = {
+    "pokeball": {"name": "Poké Ball", "price": 50, "category": "ball", "catch_mult": 1.0},
+    "greatball": {"name": "Great Ball", "price": 150, "category": "ball", "catch_mult": 1.5},
+    "ultraball": {"name": "Ultra Ball", "price": 400, "category": "ball", "catch_mult": 2.0},
+    "masterball": {"name": "Master Ball", "price": 2500, "category": "ball", "catch_mult": 100.0},
+    "venusaurite": {"name": "Venusaurite", "price": 5000, "category": "megastone", "pokemon_id": 3},
+    "charizardite": {"name": "Charizardite X", "price": 5000, "category": "megastone", "pokemon_id": 6},
+    "blastoisinite": {"name": "Blastoisinite", "price": 5000, "category": "megastone", "pokemon_id": 9},
+    "gengarite": {"name": "Gengarite", "price": 5000, "category": "megastone", "pokemon_id": 94},
+    "mewtwonite": {"name": "Mewtwonite X", "price": 8000, "category": "megastone", "pokemon_id": 150},
+}
+
+# Mega Evolution mapping: base pokemon_id -> required megastone item_key, display name, stat multiplier
+MEGA_EVOLUTIONS = {
+    3: {"stone": "venusaurite", "name": "Mega Venusaur", "stat_mult": 1.25},
+    6: {"stone": "charizardite", "name": "Mega Charizard X", "stat_mult": 1.30},
+    9: {"stone": "blastoisinite", "name": "Mega Blastoise", "stat_mult": 1.25},
+    94: {"stone": "gengarite", "name": "Mega Gengar", "stat_mult": 1.30},
+    150: {"stone": "mewtwonite", "name": "Mega Mewtwo X", "stat_mult": 1.30},
+}
+
+
+# Classic trade evolutions: pokemon_id -> evolves_to_id
+TRADE_EVOLUTIONS = {
+    64: 65,   # Kadabra -> Alakazam
+    67: 68,   # Machoke -> Machamp
+    75: 76,   # Graveler -> Golem
+    93: 94,   # Haunter -> Gengar
+}
+
+
+def catch_probability(current_hp: int, max_hp: int, ball_key: str) -> float:
+    """Classic-style catch probability scaled by remaining HP and ball multiplier."""
+    item = STORE_ITEMS.get(ball_key)
+    if not item or item["category"] != "ball":
+        return 0.0
+    if ball_key == "masterball":
+        return 1.0
+    hp_factor = max(0.2, 1.0 - (current_hp / max(1, max_hp)) * 0.7)
+    return min(0.95, hp_factor * 0.45 * item["catch_mult"])

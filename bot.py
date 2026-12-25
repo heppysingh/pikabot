@@ -29,6 +29,7 @@ _spawn_lock = threading.Lock()
 message_counters: dict[int, int] = {}
 battles: dict[str, dict] = {}
 pending_moves: dict[str, dict] = {}
+pending_trades: dict[str, dict] = {}
 
 
 def tg(method: str, payload: dict | None = None, files: dict | None = None):
@@ -344,22 +345,31 @@ def render_battle(battle: dict, log: str = "") -> tuple[str, dict]:
         if battle.get("is_wild")
         else {"text": "🏳️ Forfeit", "callback_data": f"b:{bid}:ff"}
     )
-    keyboard = {
-        "inline_keyboard": [
-            [
-                {"text": f"{moves[0]['name']} ({moves[0]['type'].capitalize()})", "callback_data": f"b:{bid}:mv:0"},
-                {"text": f"{moves[1]['name']} ({moves[1]['type'].capitalize()})", "callback_data": f"b:{bid}:mv:1"},
-            ],
-            [
-                {"text": f"{moves[2]['name']} ({moves[2]['type'].capitalize()})", "callback_data": f"b:{bid}:mv:2"},
-                {"text": f"{moves[3]['name']} ({moves[3]['type'].capitalize()})", "callback_data": f"b:{bid}:mv:3"},
-            ],
-            [
-                {"text": "🔄 Switch", "callback_data": f"b:{bid}:sw"},
-                end_btn,
-            ],
-        ]
-    }
+    rows = [
+        [
+            {"text": f"{moves[0]['name']} ({moves[0]['type'].capitalize()})", "callback_data": f"b:{bid}:mv:0"},
+            {"text": f"{moves[1]['name']} ({moves[1]['type'].capitalize()})", "callback_data": f"b:{bid}:mv:1"},
+        ],
+        [
+            {"text": f"{moves[2]['name']} ({moves[2]['type'].capitalize()})", "callback_data": f"b:{bid}:mv:2"},
+            {"text": f"{moves[3]['name']} ({moves[3]['type'].capitalize()})", "callback_data": f"b:{bid}:mv:3"},
+        ],
+    ]
+    extra_row = []
+    if battle.get("is_wild"):
+        extra_row.append({"text": "⚾ Catch", "callback_data": f"b:{bid}:catchmenu"})
+    mega_info = game_data.MEGA_EVOLUTIONS.get(turn_mon["pokemon_id"])
+    if (
+        mega_info
+        and not turn_mon.get("mega_evolved")
+        and not turn_side.get("used_mega")
+        and db.get_item_qty(turn_side["id"], mega_info["stone"]) > 0
+    ):
+        extra_row.append({"text": "💎 Mega Evolve", "callback_data": f"b:{bid}:mega"})
+    if extra_row:
+        rows.append(extra_row)
+    rows.append([{"text": "🔄 Switch", "callback_data": f"b:{bid}:sw"}, end_btn])
+    keyboard = {"inline_keyboard": rows}
     return text, keyboard
 
 
@@ -745,19 +755,115 @@ def handle_leaderboard(chat_id: int, reply_to: int):
     send_message(chat_id, "\n".join(lines), reply_to=reply_to)
 
 
+def handle_trade(chat_id: int, user: dict, args: str, message: dict):
+    reply = message.get("reply_to_message")
+    reply_to = message["message_id"]
+    if not reply or not reply.get("from"):
+        send_message(chat_id, "Reply to a trainer's message with <code>/trade &lt;your_id&gt; &lt;their_id&gt;</code>!", reply_to=reply_to)
+        return
+    partner = reply["from"]
+    if partner.get("is_bot") or partner["id"] == user["id"]:
+        send_message(chat_id, "You must reply to another real trainer to trade!", reply_to=reply_to)
+        return
+
+    parts = [p.lstrip("#") for p in args.split()]
+    if len(parts) != 2 or not parts[0].isdigit() or not parts[1].isdigit():
+        send_message(chat_id, "Usage (reply to trainer): <code>/trade &lt;your_id&gt; &lt;their_id&gt;</code>", reply_to=reply_to)
+        return
+
+    my_id, their_id = int(parts[0]), int(parts[1])
+    m1 = db.get_caught_by_id(user["id"], my_id)
+    m2 = db.get_caught_by_id(partner["id"], their_id)
+    if not m1:
+        send_message(chat_id, f"You don't own a Pokémon with ID <code>#{my_id}</code>.", reply_to=reply_to)
+        return
+    if not m2:
+        send_message(chat_id, f"{user_label(partner)} doesn't own a Pokémon with ID <code>#{their_id}</code>.", reply_to=reply_to)
+        return
+
+    tid = uuid.uuid4().hex[:8]
+    pending_trades[tid] = {
+        "p1_id": user["id"],
+        "p1_name": user_label(user),
+        "m1": m1,
+        "p2_id": partner["id"],
+        "p2_name": user_label(partner),
+        "m2": m2,
+    }
+    kb = {
+        "inline_keyboard": [
+            [
+                {"text": "✅ Accept Trade", "callback_data": f"tr:{tid}:yes"},
+                {"text": "❌ Decline", "callback_data": f"tr:{tid}:no"},
+            ]
+        ]
+    }
+    send_message(
+        chat_id,
+        f"🔄 <b>Trade Offer</b>\n\n"
+        f"<b>{user_label(user)}</b> offers: <b>{html.escape(m1['name'])}</b> (Lv.{m1['level']}, <code>#{m1['id']}</code>)\n"
+        f"<b>{user_label(partner)}</b> gives: <b>{html.escape(m2['name'])}</b> (Lv.{m2['level']}, <code>#{m2['id']}</code>)\n\n"
+        f"👉 Waiting for <b>{user_label(partner)}</b> to accept!",
+        reply_to=reply_to,
+        reply_markup=kb,
+    )
+
+
+def handle_store(chat_id: int, user: dict, reply_to: int):
+    db.upsert_player(user["id"], user.get("username", ""), user.get("first_name", ""))
+    coins = db.get_coins(user["id"])
+    lines = [
+        f"🛒 <b>PokéMart</b> — Your balance: <b>{coins} 🪙 Pokécoins</b>",
+        "",
+        "<b>Poké Balls:</b>",
+    ]
+    ball_buttons = []
+    mega_buttons = []
+    for key, item in game_data.STORE_ITEMS.items():
+        if item["category"] == "ball":
+            lines.append(f"• {item['name']} — <b>{item['price']} 🪙</b>")
+            ball_buttons.append({"text": f"{item['name']} ({item['price']})", "callback_data": f"buy:{user['id']}:{key}"})
+    lines.append("\n<b>Mega Stones (High Price):</b>")
+    for key, item in game_data.STORE_ITEMS.items():
+        if item["category"] == "megastone":
+            lines.append(f"• {item['name']} — <b>{item['price']} 🪙</b>")
+            mega_buttons.append([{"text": f"💎 {item['name']} ({item['price']} 🪙)", "callback_data": f"buy:{user['id']}:{key}"}])
+
+    keyboard = [ball_buttons[:2], ball_buttons[2:]] + mega_buttons
+    send_message(chat_id, "\n".join(lines), reply_to=reply_to, reply_markup={"inline_keyboard": keyboard})
+
+
+def handle_bag(chat_id: int, user: dict, reply_to: int):
+    db.upsert_player(user["id"], user.get("username", ""), user.get("first_name", ""))
+    coins = db.get_coins(user["id"])
+    inv = db.get_inventory(user["id"])
+    lines = [f"🎒 <b>{user_label(user)}'s Bag</b>", f"Balance: <b>{coins} 🪙 Pokécoins</b>", ""]
+    if not inv:
+        lines.append("Your bag is empty. Visit /store to buy Poké Balls and Mega Stones!")
+    else:
+        for key, qty in inv.items():
+            item = game_data.STORE_ITEMS.get(key)
+            name = item["name"] if item else key
+            lines.append(f"• {name} × <b>{qty}</b>")
+    send_message(chat_id, "\n".join(lines), reply_to=reply_to)
+
+
 def handle_help(chat_id: int, reply_to: int):
     send_message(
         chat_id,
         "🎮 <b>PokéBot Commands</b>\n"
-        "/start — Register & choose your starter\n"
+        "/start — Register & auto-receive your starter\n"
         "/catch &lt;name&gt; — Catch the wild Pokémon in chat\n"
-        "/spawn — Spawn a wild Pokémon (allowed chats)\n"
+        "/wild — Battle & catch a wild Pokémon (±5 lv)\n"
         "/team — View your active team (up to 6)\n"
-        "/box — View your caught Pokémon\n"
+        "/box — View your Team & Box Pokémon IDs\n"
+        "/swap &lt;team_id&gt; &lt;box_id&gt; — Swap team & box Pokémon\n"
         "/addteam &lt;id&gt; — Add Pokémon to your team\n"
         "/removeteam &lt;id&gt; — Remove Pokémon from your team\n"
         "/info &lt;id&gt; — View Pokémon stats & sprite\n"
         "/duel (reply) — Challenge another trainer to PvP\n"
+        "/store — Buy Poké Balls & Mega Stones\n"
+        "/bag — View your Pokécoins & items\n"
         "/leaderboard — View top trainers",
         reply_to=reply_to,
     )
@@ -796,6 +902,68 @@ def handle_callback(cb: dict):
             f"Use /team to see your team or wait for wild Pokémon to spawn!",
         )
         send_sprite(chat_id, base["id"], f"Welcome, <b>{base['name']}</b>!")
+        return
+
+    # Trade confirmation
+    if data.startswith("tr:"):
+        _, tid, choice = data.split(":")
+        tr = pending_trades.get(tid)
+        if not tr:
+            answer_callback(cb_id, "This trade offer has expired.", show_alert=True)
+            return
+        if user["id"] != tr["p2_id"] and not (choice == "no" and user["id"] == tr["p1_id"]):
+            answer_callback(cb_id, "Only the invited trainer can respond!", show_alert=True)
+            return
+        pending_trades.pop(tid, None)
+        if choice == "no":
+            answer_callback(cb_id, "Trade declined.")
+            edit_message(chat_id, message_id, f"❌ Trade between <b>{tr['p1_name']}</b> and <b>{tr['p2_name']}</b> was cancelled.")
+            return
+        if not db.swap_pokemon_owners(tr["m1"]["id"], tr["p1_id"], tr["m2"]["id"], tr["p2_id"]):
+            answer_callback(cb_id, "Trade failed — one Pokémon is no longer owned.", show_alert=True)
+            edit_message(chat_id, message_id, "❌ Trade failed because ownership changed.")
+            return
+
+        evo_notes = []
+        for mon in (tr["m1"], tr["m2"]):
+            evo_pid = game_data.TRADE_EVOLUTIONS.get(mon["pokemon_id"])
+            if evo_pid:
+                new_base = pokedex.get_pokemon(evo_pid)
+                stats = pokedex.calc_stats(new_base, mon["level"])
+                db.update_pokemon_progress(mon["id"], evo_pid, new_base["name"], mon["level"], mon.get("xp") or 0, stats)
+                evo_notes.append(f"🎊 <b>{html.escape(mon['name'])}</b> evolved into <b>{html.escape(new_base['name'])}</b> during the trade!")
+
+        answer_callback(cb_id, "Trade complete!")
+        extra = ("\n\n" + "\n".join(evo_notes)) if evo_notes else ""
+        edit_message(
+            chat_id,
+            message_id,
+            f"✅ <b>Trade Complete!</b>\n"
+            f"• <b>{tr['p1_name']}</b> received <b>{html.escape(tr['m2']['name'])}</b> (<code>#{tr['m2']['id']}</code>)\n"
+            f"• <b>{tr['p2_name']}</b> received <b>{html.escape(tr['m1']['name'])}</b> (<code>#{tr['m1']['id']}</code>)\n"
+            f"<i>(Both placed in /box — use /addteam or /swap to add them to your team.)</i>{extra}",
+        )
+        return
+
+    # Store purchase
+    if data.startswith("buy:"):
+        _, owner_id, item_key = data.split(":")
+        if user["id"] != int(owner_id):
+            answer_callback(cb_id, "Open your own /store to buy items!", show_alert=True)
+            return
+        item = game_data.STORE_ITEMS.get(item_key)
+        if not item:
+            answer_callback(cb_id, "Unknown item.", show_alert=True)
+            return
+        if item["category"] == "megastone" and db.get_item_qty(user["id"], item_key) > 0:
+            answer_callback(cb_id, f"You already own {item['name']}!", show_alert=True)
+            return
+        if not db.spend_coins(user["id"], item["price"]):
+            answer_callback(cb_id, f"Not enough Pokécoins! Need {item['price']}.", show_alert=True)
+            return
+        db.add_item(user["id"], item_key, 1)
+        bal = db.get_coins(user["id"])
+        answer_callback(cb_id, f"Bought {item['name']}! Balance: {bal} 🪙", show_alert=True)
         return
 
     # Move learning / replacement prompt
@@ -881,14 +1049,97 @@ def handle_callback(cb: dict):
                 )
                 return
             db.record_pvp_result(opp_side["id"], turn_side["id"])
+            db.add_coins(opp_side["id"], 100)
+            db.add_coins(turn_side["id"], 25)
             del battles[bid]
             answer_callback(cb_id, "You forfeited.")
             edit_message(
                 chat_id,
                 message_id,
-                f"🏳️ <b>{turn_side['name']}</b> forfeited!\n🏆 <b>{opp_side['name']}</b> wins the battle!",
+                f"🏳️ <b>{turn_side['name']}</b> forfeited!\n"
+                f"🏆 <b>{opp_side['name']}</b> wins (+100 🪙)! ({turn_side['name']} +25 🪙)",
                 is_photo=is_photo,
             )
+            return
+
+        if action == "mega":
+            cur_mon = active_mon(turn_side)
+            mega_info = game_data.MEGA_EVOLUTIONS.get(cur_mon["pokemon_id"])
+            if not mega_info or cur_mon.get("mega_evolved") or turn_side.get("used_mega"):
+                answer_callback(cb_id, "Cannot Mega Evolve right now!", show_alert=True)
+                return
+            if db.get_item_qty(turn_side["id"], mega_info["stone"]) <= 0:
+                answer_callback(cb_id, "You don't own the required Mega Stone!", show_alert=True)
+                return
+            mult = mega_info["stat_mult"]
+            cur_mon["mega_evolved"] = True
+            turn_side["used_mega"] = True
+            cur_mon["name"] = mega_info["name"]
+            cur_mon["atk"] = int(cur_mon["atk"] * mult)
+            cur_mon["def"] = int(cur_mon["def"] * mult)
+            cur_mon["spd"] = int(cur_mon["spd"] * mult)
+            answer_callback(cb_id, f"Mega Evolved into {mega_info['name']}!")
+            text, kb = render_battle(battle, log=f"💎 {turn_side['name']}'s Pokémon Mega Evolved into <b>{mega_info['name']}</b>!")
+            edit_message(chat_id, message_id, text, reply_markup=kb, is_photo=is_photo)
+            return
+
+        if action == "catchmenu":
+            if not battle.get("is_wild"):
+                answer_callback(cb_id, "You can't catch a trainer's Pokémon!", show_alert=True)
+                return
+            inv = db.get_inventory(turn_side["id"])
+            buttons = []
+            for key, item in game_data.STORE_ITEMS.items():
+                if item["category"] == "ball" and inv.get(key, 0) > 0:
+                    buttons.append([{"text": f"Throw {item['name']} (×{inv[key]})", "callback_data": f"b:{bid}:throw:{key}"}])
+            if not buttons:
+                answer_callback(cb_id, "No Poké Balls! Buy some in /store.", show_alert=True)
+                return
+            buttons.append([{"text": "↩️ Back", "callback_data": f"b:{bid}:back"}])
+            answer_callback(cb_id)
+            text, _ = render_battle(battle, log="Choose a Poké Ball to throw:")
+            edit_message(chat_id, message_id, text, reply_markup={"inline_keyboard": buttons}, is_photo=is_photo)
+            return
+
+        if action == "throw":
+            if not battle.get("is_wild"):
+                return
+            ball_key = parts[3]
+            item = game_data.STORE_ITEMS.get(ball_key)
+            if not item or not db.consume_item(turn_side["id"], ball_key, 1):
+                answer_callback(cb_id, "You don't have that ball!", show_alert=True)
+                return
+            wild_mon = active_mon(battle["p2"])
+            prob = game_data.catch_probability(wild_mon["battle_hp"], wild_mon["max_hp"], ball_key)
+            answer_callback(cb_id, f"Threw {item['name']}!")
+            if random.random() <= prob:
+                stats = {
+                    "hp": wild_mon["max_hp"],
+                    "max_hp": wild_mon["max_hp"],
+                    "atk": wild_mon["atk"],
+                    "def": wild_mon["def"],
+                    "spd": wild_mon["spd"],
+                }
+                cid = db.add_caught(
+                    turn_side["id"],
+                    wild_mon["pokemon_id"],
+                    wild_mon["name"],
+                    wild_mon["level"],
+                    stats,
+                    is_shiny=bool(wild_mon.get("is_shiny")),
+                )
+                db.add_coins(turn_side["id"], 15)
+                del battles[bid]
+                shiny_tag = " ✨ <b>SHINY</b>" if wild_mon.get("is_shiny") else ""
+                edit_message(
+                    chat_id,
+                    message_id,
+                    f"🎉 Gotcha! <b>{turn_side['name']}</b> caught{shiny_tag} <b>{wild_mon['name']}</b> (Lv.{wild_mon['level']}) "
+                    f"with a {item['name']}!\nBox ID: <code>#{cid}</code> | +15 🪙",
+                    is_photo=is_photo,
+                )
+                return
+            _run_wild_turn(chat_id, message_id, battle, f"{wild_mon['name']} broke free from the {item['name']}!")
             return
 
         if action == "sw":
@@ -971,14 +1222,21 @@ def handle_callback(cb: dict):
 
                 next_idx = find_next_alive(opp_side)
                 if next_idx is None:
-                    if not battle.get("is_wild"):
+                    if battle.get("is_wild"):
+                        coins_won = 20 + def_mon["level"] * 2
+                        db.add_coins(turn_side["id"], coins_won)
+                        coin_msg = f"\n🪙 +{coins_won} Pokécoins!"
+                    else:
                         db.record_pvp_result(turn_side["id"], opp_side["id"])
+                        db.add_coins(turn_side["id"], 100)
+                        db.add_coins(opp_side["id"], 25)
+                        coin_msg = f"\n🪙 {turn_side['name']} +100 | {opp_side['name']} +25 Pokécoins!"
                     del battles[bid]
                     update_battle_scene(
                         chat_id,
                         message_id,
                         battle,
-                        f"⚔️ <b>Battle Over!</b>\n\n<i>{log}</i>\n\n🏆 <b>{turn_side['name']}</b> defeated <b>{opp_side['name']}</b>!",
+                        f"⚔️ <b>Battle Over!</b>\n\n<i>{log}</i>\n\n🏆 <b>{turn_side['name']}</b> defeated <b>{opp_side['name']}</b>!{coin_msg}",
                     )
                     return
                 opp_side["active_idx"] = next_idx
@@ -1020,12 +1278,6 @@ def process_message(message: dict):
         elif cmd in ("/catch", "/c"):
             send_action(chat_id, "typing")
             handle_catch(chat_id, user, args, reply_to)
-        elif cmd == "/spawn":
-            if chat_id in config.ALLOWED_CHATS or message["chat"].get("type") == "private":
-                send_action(chat_id, "upload_photo")
-                spawn_wild(chat_id)
-            else:
-                send_message(chat_id, "Spawning is only enabled in configured group chats.", reply_to=reply_to)
         elif cmd == "/team":
             handle_team(chat_id, user, reply_to)
         elif cmd == "/box":
@@ -1049,6 +1301,15 @@ def process_message(message: dict):
         elif cmd == "/wild":
             send_action(chat_id, "upload_photo")
             handle_wild(chat_id, user, reply_to)
+        elif cmd == "/store":
+            send_action(chat_id, "typing")
+            handle_store(chat_id, user, reply_to)
+        elif cmd == "/bag":
+            send_action(chat_id, "typing")
+            handle_bag(chat_id, user, reply_to)
+        elif cmd == "/trade":
+            send_action(chat_id, "typing")
+            handle_trade(chat_id, user, args, message)
         elif cmd == "/leaderboard":
             send_action(chat_id, "typing")
             handle_leaderboard(chat_id, reply_to)
@@ -1077,7 +1338,6 @@ def register_commands():
         {"command": "start", "description": "Register and pick your starter"},
         {"command": "catch", "description": "Catch the wild Pokémon in chat"},
         {"command": "c", "description": "Shortcut for /catch"},
-        {"command": "spawn", "description": "Spawn a wild Pokémon"},
         {"command": "team", "description": "View your active team (max 6)"},
         {"command": "box", "description": "View your caught Pokémon"},
         {"command": "addteam", "description": "Add a Pokémon to your team"},
@@ -1085,7 +1345,10 @@ def register_commands():
         {"command": "swap", "description": "Swap a team Pokémon with a box Pokémon"},
         {"command": "info", "description": "View stats & sprite for a Pokémon"},
         {"command": "duel", "description": "Reply to a trainer to start PvP"},
-        {"command": "wild", "description": "Battle a wild Pokémon to gain XP"},
+        {"command": "wild", "description": "Battle & catch a wild Pokémon"},
+        {"command": "store", "description": "Buy Poké Balls & Mega Stones"},
+        {"command": "bag", "description": "View your Pokécoins & items"},
+        {"command": "trade", "description": "Reply to a trainer to trade Pokémon"},
         {"command": "leaderboard", "description": "Top trainers by wins & caught"},
         {"command": "help", "description": "Show command list"},
     ]

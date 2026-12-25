@@ -57,12 +57,25 @@ def init_db():
             )
             """
         )
+        c.execute(
+            """
+            CREATE TABLE IF NOT EXISTS inventory (
+                user_id INTEGER NOT NULL,
+                item_key TEXT NOT NULL,
+                qty INTEGER DEFAULT 0,
+                PRIMARY KEY (user_id, item_key)
+            )
+            """
+        )
         # Safe schema migration for existing DBs
         cols = [r["name"] for r in c.execute("PRAGMA table_info(caught)").fetchall()]
         if "xp" not in cols:
             c.execute("ALTER TABLE caught ADD COLUMN xp INTEGER DEFAULT 0")
         if "moves" not in cols:
             c.execute("ALTER TABLE caught ADD COLUMN moves TEXT DEFAULT ''")
+        pcols = [r["name"] for r in c.execute("PRAGMA table_info(players)").fetchall()]
+        if "coins" not in pcols:
+            c.execute("ALTER TABLE players ADD COLUMN coins INTEGER DEFAULT 100")
         c.commit()
 
 
@@ -291,6 +304,88 @@ def update_pokemon_progress(
             ),
         )
         c.commit()
+
+
+def get_coins(user_id: int) -> int:
+    with _conn() as c:
+        row = c.execute("SELECT coins FROM players WHERE user_id = ?", (user_id,)).fetchone()
+        return int(row["coins"]) if row and row["coins"] is not None else 0
+
+
+def add_coins(user_id: int, amount: int) -> int:
+    with _conn() as c:
+        c.execute("UPDATE players SET coins = COALESCE(coins, 0) + ? WHERE user_id = ?", (amount, user_id))
+        c.commit()
+        row = c.execute("SELECT coins FROM players WHERE user_id = ?", (user_id,)).fetchone()
+        return int(row["coins"]) if row and row["coins"] is not None else 0
+
+
+def spend_coins(user_id: int, amount: int) -> bool:
+    with _conn() as c:
+        row = c.execute("SELECT coins FROM players WHERE user_id = ?", (user_id,)).fetchone()
+        bal = int(row["coins"]) if row and row["coins"] is not None else 0
+        if bal < amount:
+            return False
+        c.execute("UPDATE players SET coins = coins - ? WHERE user_id = ?", (amount, user_id))
+        c.commit()
+        return True
+
+
+def get_inventory(user_id: int) -> dict[str, int]:
+    with _conn() as c:
+        rows = c.execute("SELECT item_key, qty FROM inventory WHERE user_id = ? AND qty > 0", (user_id,)).fetchall()
+        return {r["item_key"]: int(r["qty"]) for r in rows}
+
+
+def get_item_qty(user_id: int, item_key: str) -> int:
+    with _conn() as c:
+        row = c.execute(
+            "SELECT qty FROM inventory WHERE user_id = ? AND item_key = ?",
+            (user_id, item_key),
+        ).fetchone()
+        return int(row["qty"]) if row else 0
+
+
+def add_item(user_id: int, item_key: str, qty: int = 1):
+    with _conn() as c:
+        c.execute(
+            """
+            INSERT INTO inventory (user_id, item_key, qty)
+            VALUES (?, ?, ?)
+            ON CONFLICT(user_id, item_key) DO UPDATE SET qty = qty + excluded.qty
+            """,
+            (user_id, item_key, qty),
+        )
+        c.commit()
+
+
+def consume_item(user_id: int, item_key: str, qty: int = 1) -> bool:
+    with _conn() as c:
+        row = c.execute(
+            "SELECT qty FROM inventory WHERE user_id = ? AND item_key = ?",
+            (user_id, item_key),
+        ).fetchone()
+        if not row or int(row["qty"]) < qty:
+            return False
+        c.execute(
+            "UPDATE inventory SET qty = qty - ? WHERE user_id = ? AND item_key = ?",
+            (qty, user_id, item_key),
+        )
+        c.commit()
+        return True
+
+
+def swap_pokemon_owners(id1: int, owner1: int, id2: int, owner2: int) -> bool:
+    """Atomically trade two Pokemon between two trainers, moving both to box."""
+    with _conn() as c:
+        m1 = c.execute("SELECT id FROM caught WHERE id = ? AND user_id = ?", (id1, owner1)).fetchone()
+        m2 = c.execute("SELECT id FROM caught WHERE id = ? AND user_id = ?", (id2, owner2)).fetchone()
+        if not m1 or not m2:
+            return False
+        c.execute("UPDATE caught SET user_id = ?, in_team = 0, team_slot = NULL WHERE id = ?", (owner2, id1))
+        c.execute("UPDATE caught SET user_id = ?, in_team = 0, team_slot = NULL WHERE id = ?", (owner1, id2))
+        c.commit()
+        return True
 
 
 def record_pvp_result(winner_id: int, loser_id: int):
