@@ -204,14 +204,21 @@ def add_to_team(user_id: int, caught_id: int) -> tuple[bool, str]:
 
 
 def swap_team_box(user_id: int, id_a: int, id_b: int) -> tuple[bool, str]:
-    """Swap one Pokemon in the team with one Pokemon in the box."""
+    """Swap a team Pokemon with a box Pokemon, OR reorder two Pokemon within the team."""
     with _conn() as c:
         a = c.execute("SELECT * FROM caught WHERE user_id = ? AND id = ?", (user_id, id_a)).fetchone()
         b = c.execute("SELECT * FROM caught WHERE user_id = ? AND id = ?", (user_id, id_b)).fetchone()
         if not a or not b:
             return False, "Both IDs must belong to Pokémon you own."
-        if a["in_team"] == b["in_team"]:
-            return False, "Pick one Pokémon from your team and one from your box to swap."
+        if a["in_team"] and b["in_team"]:
+            slot_a = a["team_slot"] if a["team_slot"] is not None else 1
+            slot_b = b["team_slot"] if b["team_slot"] is not None else 2
+            c.execute("UPDATE caught SET team_slot = ? WHERE id = ?", (slot_b, a["id"]))
+            c.execute("UPDATE caught SET team_slot = ? WHERE id = ?", (slot_a, b["id"]))
+            c.commit()
+            return True, f"Swapped team positions of {a['name']} (#{a['id']}) and {b['name']} (#{b['id']})!"
+        if not a["in_team"] and not b["in_team"]:
+            return False, "At least one Pokémon must be in your team to swap."
         team_mon, box_mon = (a, b) if a["in_team"] else (b, a)
         slot = team_mon["team_slot"]
         c.execute("UPDATE caught SET in_team = 0, team_slot = NULL WHERE id = ?", (team_mon["id"],))
