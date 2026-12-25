@@ -327,11 +327,21 @@ def render_battle(battle: dict, log: str = "") -> tuple[str, dict]:
     turn_side = battle[battle["turn"]]
     turn_mon = active_mon(turn_side)
 
+    def _status_tag(m: dict) -> str:
+        st = m.get("status")
+        if st == "burn":
+            return " [BRN]"
+        if st == "sleep":
+            return " [SLP]"
+        if st == "confused":
+            return " [CNF]"
+        return ""
+
     text = (
         f"⚔️ <b>PvP Battle: {p1['name']} vs {p2['name']}</b>\n\n"
-        f"🔵 <b>{p1['name']}</b> — {html.escape(m1['name'])} (Lv.{m1['level']})\n"
+        f"🔵 <b>{p1['name']}</b> — {html.escape(m1['name'])}{_status_tag(m1)} (Lv.{m1['level']})\n"
         f"HP: [{hp_bar(m1['battle_hp'], m1['max_hp'])}] {m1['battle_hp']}/{m1['max_hp']}\n\n"
-        f"🔴 <b>{p2['name']}</b> — {html.escape(m2['name'])} (Lv.{m2['level']})\n"
+        f"🔴 <b>{p2['name']}</b> — {html.escape(m2['name'])}{_status_tag(m2)} (Lv.{m2['level']})\n"
         f"HP: [{hp_bar(m2['battle_hp'], m2['max_hp'])}] {m2['battle_hp']}/{m2['max_hp']}\n"
     )
     if log:
@@ -373,6 +383,56 @@ def render_battle(battle: dict, log: str = "") -> tuple[str, dict]:
     return text, keyboard
 
 
+def _check_before_attack(atk_mon: dict) -> tuple[bool, str]:
+    """Check sleep/confusion before a Pokemon attacks. Returns (can_attack, log_note)."""
+    st = atk_mon.get("status")
+    if st == "sleep":
+        turns = atk_mon.get("status_turns", 1) - 1
+        if turns <= 0:
+            atk_mon["status"] = None
+            return True, f"😴 {atk_mon['name']} woke up!"
+        atk_mon["status_turns"] = turns
+        return False, f"😴 {atk_mon['name']} is fast asleep!"
+    if st == "confused":
+        turns = atk_mon.get("status_turns", 1) - 1
+        if turns <= 0:
+            atk_mon["status"] = None
+            return True, f"💫 {atk_mon['name']} snapped out of confusion!"
+        atk_mon["status_turns"] = turns
+        if random.random() < 0.33:
+            self_dmg = max(1, atk_mon["max_hp"] // 10)
+            atk_mon["battle_hp"] = max(0, atk_mon["battle_hp"] - self_dmg)
+            return False, f"💫 {atk_mon['name']} is confused and hurt itself for {self_dmg} dmg!"
+        return True, f"💫 {atk_mon['name']} is confused!"
+    return True, ""
+
+
+def _apply_after_attack_status(def_mon: dict, move: dict) -> str:
+    """Possibly inflict burn/sleep/confused on defender after a damaging move."""
+    if def_mon["battle_hp"] <= 0 or def_mon.get("status"):
+        return ""
+    st, chance = game_data.status_effect_for_move(move["type"])
+    if st and random.random() < chance:
+        def_mon["status"] = st
+        if st == "sleep":
+            def_mon["status_turns"] = random.randint(1, 2)
+            return f" 😴 {def_mon['name']} fell asleep!"
+        if st == "confused":
+            def_mon["status_turns"] = random.randint(1, 3)
+            return f" 💫 {def_mon['name']} became confused!"
+        if st == "burn":
+            return f" 🔥 {def_mon['name']} was burned!"
+    return ""
+
+
+def _apply_burn_tick(mon: dict) -> str:
+    if mon.get("status") == "burn" and mon["battle_hp"] > 0:
+        bdmg = max(1, mon["max_hp"] // 16)
+        mon["battle_hp"] = max(0, mon["battle_hp"] - bdmg)
+        return f" 🔥 {mon['name']} took {bdmg} burn dmg!"
+    return ""
+
+
 def calc_move_damage(attacker: dict, defender: dict, move: dict) -> tuple[int, bool, bool, float]:
     """Returns (damage, is_crit, missed, effectiveness)."""
     acc = move.get("accuracy", 100)
@@ -385,6 +445,8 @@ def calc_move_damage(attacker: dict, defender: dict, move: dict) -> tuple[int, b
     stab = 1.5 if move["type"] in attacker.get("types", []) else 1.0
     crit = random.random() < 0.08
     ratio = max(0.4, attacker["atk"] / max(1, defender["def"]))
+    if attacker.get("status") == "burn":
+        ratio *= 0.5
     dmg = int((((2 * attacker["level"] / 5 + 2) * power * ratio) / 50) + 2)
     dmg = int(dmg * stab * eff * random.uniform(0.85, 1.0))
     if crit:
@@ -809,18 +871,48 @@ def handle_trade(chat_id: int, user: dict, args: str, message: dict):
     )
 
 
+def handle_candy(chat_id: int, user: dict, args: str, reply_to: int):
+    db.upsert_player(user["id"], user.get("username", ""), user.get("first_name", ""))
+    if not args.strip().lstrip("#").isdigit():
+        send_message(chat_id, "Usage: <code>/candy &lt;box id&gt;</code>", reply_to=reply_to)
+        return
+    cid = int(args.strip().lstrip("#"))
+    mon = db.get_caught_by_id(user["id"], cid)
+    if not mon:
+        send_message(chat_id, "You don't own a Pokémon with that ID.", reply_to=reply_to)
+        return
+    if mon["level"] >= 100:
+        send_message(chat_id, f"{html.escape(mon['name'])} is already Lv.100!", reply_to=reply_to)
+        return
+    if not db.consume_item(user["id"], "rarecandy", 1):
+        send_message(chat_id, "You don't have any Rare Candy! Buy some in /store.", reply_to=reply_to)
+        return
+
+    needed = game_data.xp_for_next_level(mon["level"])
+    base = pokedex.get_pokemon(mon["pokemon_id"])
+    mon["types"] = base.get("types", ["normal"])
+    raw_moves = mon.get("moves") or ""
+    try:
+        mon["moves"] = json.loads(raw_moves) if raw_moves else game_data.get_moves_for_types(mon["types"], mon["level"])
+    except (TypeError, json.JSONDecodeError):
+        mon["moves"] = game_data.get_moves_for_types(mon["types"], mon["level"])
+    mon["xp"] = 0
+    msgs = grant_xp_and_evolve(mon, needed, chat_id=chat_id, owner_id=user["id"])
+    send_message(chat_id, f"🍬 Used a <b>Rare Candy</b> on <b>{html.escape(mon['name'])}</b>!\n" + "\n".join(msgs), reply_to=reply_to)
+
+
 def handle_store(chat_id: int, user: dict, reply_to: int):
     db.upsert_player(user["id"], user.get("username", ""), user.get("first_name", ""))
     coins = db.get_coins(user["id"])
     lines = [
         f"🛒 <b>PokéMart</b> — Your balance: <b>{coins} 🪙 Pokécoins</b>",
         "",
-        "<b>Poké Balls:</b>",
+        "<b>Items & Poké Balls:</b>",
     ]
     ball_buttons = []
     mega_buttons = []
     for key, item in game_data.STORE_ITEMS.items():
-        if item["category"] == "ball":
+        if item["category"] in ("ball", "candy"):
             lines.append(f"• {item['name']} — <b>{item['price']} 🪙</b>")
             ball_buttons.append({"text": f"{item['name']} ({item['price']})", "callback_data": f"buy:{user['id']}:{key}"})
     lines.append("\n<b>Mega Stones (High Price):</b>")
@@ -829,7 +921,8 @@ def handle_store(chat_id: int, user: dict, reply_to: int):
             lines.append(f"• {item['name']} — <b>{item['price']} 🪙</b>")
             mega_buttons.append([{"text": f"💎 {item['name']} ({item['price']} 🪙)", "callback_data": f"buy:{user['id']}:{key}"}])
 
-    keyboard = [ball_buttons[:2], ball_buttons[2:]] + mega_buttons
+    item_rows = [ball_buttons[i:i + 2] for i in range(0, len(ball_buttons), 2)]
+    keyboard = item_rows + mega_buttons
     send_message(chat_id, "\n".join(lines), reply_to=reply_to, reply_markup={"inline_keyboard": keyboard})
 
 
@@ -1191,22 +1284,28 @@ def handle_callback(cb: dict):
                 mv_idx = 1 if parts[3] == "1" else 0
                 move = atk_mon["moves"][mv_idx]
 
-            dmg, crit, missed, eff = calc_move_damage(atk_mon, def_mon, move)
-            if missed:
-                log = f"{atk_mon['name']} used {move['name']}, but it missed!"
-            elif eff == 0.0:
-                log = f"{atk_mon['name']} used {move['name']}! It has no effect on {def_mon['name']}!"
+            can_atk, pre_log = _check_before_attack(atk_mon)
+            if not can_atk:
+                log = pre_log
             else:
-                def_mon["battle_hp"] = max(0, def_mon["battle_hp"] - dmg)
-                extras = []
-                if eff >= 2.0:
-                    extras.append("Super effective!")
-                elif eff <= 0.5:
-                    extras.append("Not very effective...")
-                if crit:
-                    extras.append("CRITICAL HIT!")
-                extra_txt = (" " + " ".join(extras)) if extras else ""
-                log = f"{atk_mon['name']} used {move['name']} for {dmg} dmg!{extra_txt}"
+                dmg, crit, missed, eff = calc_move_damage(atk_mon, def_mon, move)
+                if missed:
+                    log = (pre_log + " " if pre_log else "") + f"{atk_mon['name']} used {move['name']}, but it missed!"
+                elif eff == 0.0:
+                    log = (pre_log + " " if pre_log else "") + f"{atk_mon['name']} used {move['name']}! It has no effect on {def_mon['name']}!"
+                else:
+                    def_mon["battle_hp"] = max(0, def_mon["battle_hp"] - dmg)
+                    extras = []
+                    if eff >= 2.0:
+                        extras.append("Super effective!")
+                    elif eff <= 0.5:
+                        extras.append("Not very effective...")
+                    if crit:
+                        extras.append("CRITICAL HIT!")
+                    extra_txt = (" " + " ".join(extras)) if extras else ""
+                    st_note = _apply_after_attack_status(def_mon, move)
+                    log = (pre_log + " " if pre_log else "") + f"{atk_mon['name']} used {move['name']} for {dmg} dmg!{extra_txt}{st_note}"
+            log += _apply_burn_tick(atk_mon)
 
             answer_callback(cb_id)
 
@@ -1307,6 +1406,9 @@ def process_message(message: dict):
         elif cmd == "/bag":
             send_action(chat_id, "typing")
             handle_bag(chat_id, user, reply_to)
+        elif cmd == "/candy":
+            send_action(chat_id, "typing")
+            handle_candy(chat_id, user, args, reply_to)
         elif cmd == "/trade":
             send_action(chat_id, "typing")
             handle_trade(chat_id, user, args, message)
@@ -1348,6 +1450,7 @@ def register_commands():
         {"command": "wild", "description": "Battle & catch a wild Pokémon"},
         {"command": "store", "description": "Buy Poké Balls & Mega Stones"},
         {"command": "bag", "description": "View your Pokécoins & items"},
+        {"command": "candy", "description": "Use a Rare Candy to level up a Pokémon"},
         {"command": "trade", "description": "Reply to a trainer to trade Pokémon"},
         {"command": "leaderboard", "description": "Top trainers by wins & caught"},
         {"command": "help", "description": "Show command list"},

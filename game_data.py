@@ -166,6 +166,7 @@ STORE_ITEMS = {
     "greatball": {"name": "Great Ball", "price": 150, "category": "ball", "catch_mult": 1.5},
     "ultraball": {"name": "Ultra Ball", "price": 400, "category": "ball", "catch_mult": 2.0},
     "masterball": {"name": "Master Ball", "price": 2500, "category": "ball", "catch_mult": 100.0},
+    "rarecandy": {"name": "Rare Candy", "price": 600, "category": "candy"},
     "venusaurite": {"name": "Venusaurite", "price": 5000, "category": "megastone", "pokemon_id": 3},
     "charizardite": {"name": "Charizardite X", "price": 5000, "category": "megastone", "pokemon_id": 6},
     "blastoisinite": {"name": "Blastoisinite", "price": 5000, "category": "megastone", "pokemon_id": 9},
@@ -190,6 +191,18 @@ TRADE_EVOLUTIONS = {
     75: 76,   # Graveler -> Golem
     93: 94,   # Haunter -> Gengar
 }
+
+
+def status_effect_for_move(move_type: str) -> tuple[str | None, float]:
+    """Return (status_key, trigger_probability) for a move's type."""
+    t = move_type.lower()
+    if t == "fire":
+        return ("burn", 0.20)
+    if t in ("psychic", "ghost", "fairy", "dark"):
+        return ("confused", 0.15)
+    if t in ("grass", "ice"):
+        return ("sleep", 0.12)
+    return (None, 0.0)
 
 
 def catch_probability(current_hp: int, max_hp: int, ball_key: str) -> float:
