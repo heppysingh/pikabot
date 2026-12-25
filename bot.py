@@ -792,17 +792,19 @@ def handle_wild(chat_id: int, user: dict, reply_to: int):
         send_message(chat_id, "You have no Pokémon in your team! Use /start or /addteam.", reply_to=reply_to)
         return
 
-    # Scale wild Pokemon level to player's current Gym (or next Elite Four opponent)
+    # Scale wild Pokemon level to player's current Gym, capped fairly to lead Pokemon's level
+    lead_level = t1[0]["level"]
     prog = db.get_progress(user["id"])
     if prog["gym"] < len(game_data.KANTO_GYMS):
         gym_team = game_data.KANTO_GYMS[prog["gym"]]["team"]
-        avg_lvl = sum(lvl for _, _, lvl in gym_team) / len(gym_team)
+        gym_avg = sum(lvl for _, _, lvl in gym_team) / len(gym_team)
     elif prog["elite"] < len(game_data.KANTO_ELITE_FOUR):
         e4_team = game_data.KANTO_ELITE_FOUR[prog["elite"]]["team"]
-        avg_lvl = sum(lvl for _, _, lvl in e4_team) / len(e4_team)
+        gym_avg = sum(lvl for _, _, lvl in e4_team) / len(e4_team)
     else:
-        avg_lvl = t1[0]["level"]
-    wild_level = max(2, round(avg_lvl + random.randint(-3, 3)))
+        gym_avg = lead_level
+    target = min(gym_avg, lead_level + 1)
+    wild_level = max(2, round(target + random.randint(-2, 1)))
     info, _, is_shiny = pokedex.random_wild_pokemon()
     stats = pokedex.calc_stats(info, wild_level)
     wild_mon = {
