@@ -617,13 +617,13 @@ def handle_info(chat_id: int, user: dict, args: str, reply_to: int):
 
 
 def _prompt_next_pokemon(chat_id: int, message_id: int, battle: dict, side_key: str, log: str):
-    """If side has >1 alive Pokemon, let them pick which one to send out; otherwise auto-send."""
+    """If side has >1 alive Pokemon, let them pick which one to send out; NPCs/last mon auto-send."""
     side = battle[side_key]
     alive = [(i, m) for i, m in enumerate(side["team"]) if m["battle_hp"] > 0]
-    if len(alive) == 1:
+    if len(alive) == 1 or (battle.get("is_npc") and side_key == "p2"):
         idx, m = alive[0]
         side["active_idx"] = idx
-        battle["turn"] = side_key
+        battle["turn"] = "p1" if (battle.get("is_npc") and side_key == "p2") else side_key
         log += f"\n{side['name']} sent out {m['name']}!"
         text, kb = render_battle(battle, log=log)
         update_battle_scene(chat_id, message_id, battle, text, reply_markup=kb)
