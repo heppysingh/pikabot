@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 import requests
 
 import battle_image
+import cloud_sync
 import config
 import db
 import game_data
@@ -1092,7 +1093,9 @@ def register_commands():
 
 
 def main():
+    cloud_sync.load_from_gist()
     db.init_db()
+    cloud_sync.start_auto_backup(interval_seconds=120)
     register_commands()
     print("PokéBot started! Listening for updates...", flush=True)
     print(f"Allowed chats: {sorted(config.ALLOWED_CHATS)}", flush=True)
