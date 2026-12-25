@@ -182,6 +182,26 @@ def add_to_team(user_id: int, caught_id: int) -> tuple[bool, str]:
         return True, f"{mon['name']} (Lv.{mon['level']}) added to your team!"
 
 
+def swap_team_box(user_id: int, id_a: int, id_b: int) -> tuple[bool, str]:
+    """Swap one Pokemon in the team with one Pokemon in the box."""
+    with _conn() as c:
+        a = c.execute("SELECT * FROM caught WHERE user_id = ? AND id = ?", (user_id, id_a)).fetchone()
+        b = c.execute("SELECT * FROM caught WHERE user_id = ? AND id = ?", (user_id, id_b)).fetchone()
+        if not a or not b:
+            return False, "Both IDs must belong to Pokémon you own."
+        if a["in_team"] == b["in_team"]:
+            return False, "Pick one Pokémon from your team and one from your box to swap."
+        team_mon, box_mon = (a, b) if a["in_team"] else (b, a)
+        slot = team_mon["team_slot"]
+        c.execute("UPDATE caught SET in_team = 0, team_slot = NULL WHERE id = ?", (team_mon["id"],))
+        c.execute("UPDATE caught SET in_team = 1, team_slot = ? WHERE id = ?", (slot, box_mon["id"]))
+        c.commit()
+        return (
+            True,
+            f"Swapped {team_mon['name']} (#{team_mon['id']}) to box and {box_mon['name']} (#{box_mon['id']}) into your team!",
+        )
+
+
 def remove_from_team(user_id: int, caught_id: int) -> tuple[bool, str]:
     with _conn() as c:
         mon = c.execute(

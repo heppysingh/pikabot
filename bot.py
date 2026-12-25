@@ -315,7 +315,7 @@ def calc_move_damage(attacker: dict, defender: dict, move: dict) -> tuple[int, b
     stab = 1.5 if move["type"] in attacker.get("types", []) else 1.0
     crit = random.random() < 0.08
     ratio = max(0.4, attacker["atk"] / max(1, defender["def"]))
-    dmg = int((((2 * attacker["level"] / 5 + 2) * power * ratio) / 30) + 2)
+    dmg = int((((2 * attacker["level"] / 5 + 2) * power * ratio) / 50) + 2)
     dmg = int(dmg * stab * eff * random.uniform(0.85, 1.0))
     if crit:
         dmg = int(dmg * 1.5)
@@ -413,17 +413,34 @@ def handle_team(chat_id: int, user: dict, reply_to: int):
 
 
 def handle_box(chat_id: int, user: dict, reply_to: int):
-    box = db.get_box(user["id"])
+    box = db.get_box(user["id"], limit=50)
     if not box:
         send_message(chat_id, "Your box is empty! Use /start or /catch to collect Pokémon.", reply_to=reply_to)
         return
-    lines = [f"📦 <b>{user_label(user)}'s Box (latest {len(box)}):</b>"]
-    for m in box:
-        shiny = " ✨" if m["is_shiny"] else ""
-        team_badge = " [TEAM]" if m["in_team"] else ""
-        lines.append(f"• <code>#{m['id']}</code> <b>{html.escape(m['name'])}{shiny}</b> Lv.{m['level']}{team_badge}")
-    lines.append("\nUse <code>/addteam &lt;id&gt;</code>, <code>/removeteam &lt;id&gt;</code>, or <code>/info &lt;id&gt;</code>.")
+    in_team = [m for m in box if m["in_team"]]
+    in_box = [m for m in box if not m["in_team"]]
+    lines = [f"📦 <b>{user_label(user)}'s Pokémon</b>"]
+    if in_team:
+        lines.append("\n<b>Team:</b>")
+        for m in in_team:
+            shiny = " ✨" if m["is_shiny"] else ""
+            lines.append(f"• <code>#{m['id']}</code> <b>{html.escape(m['name'])}{shiny}</b> Lv.{m['level']}")
+    if in_box:
+        lines.append("\n<b>Box:</b>")
+        for m in in_box:
+            shiny = " ✨" if m["is_shiny"] else ""
+            lines.append(f"• <code>#{m['id']}</code> <b>{html.escape(m['name'])}{shiny}</b> Lv.{m['level']}")
+    lines.append("\nUse <code>/swap &lt;team_id&gt; &lt;box_id&gt;</code>, <code>/addteam &lt;id&gt;</code>, <code>/removeteam &lt;id&gt;</code>, or <code>/info &lt;id&gt;</code>.")
     send_message(chat_id, "\n".join(lines), reply_to=reply_to)
+
+
+def handle_swap(chat_id: int, user: dict, args: str, reply_to: int):
+    parts = [p.lstrip("#") for p in args.split()]
+    if len(parts) != 2 or not parts[0].isdigit() or not parts[1].isdigit():
+        send_message(chat_id, "Usage: <code>/swap &lt;team_id&gt; &lt;box_id&gt;</code>", reply_to=reply_to)
+        return
+    ok, msg = db.swap_team_box(user["id"], int(parts[0]), int(parts[1]))
+    send_message(chat_id, ("✅ " if ok else "❌ ") + html.escape(msg), reply_to=reply_to)
 
 
 def handle_addteam(chat_id: int, user: dict, args: str, reply_to: int):
@@ -923,6 +940,9 @@ def process_message(message: dict):
         elif cmd == "/removeteam":
             send_action(chat_id, "typing")
             handle_removeteam(chat_id, user, args, reply_to)
+        elif cmd == "/swap":
+            send_action(chat_id, "typing")
+            handle_swap(chat_id, user, args, reply_to)
         elif cmd == "/info":
             send_action(chat_id, "upload_photo")
             handle_info(chat_id, user, args, reply_to)
@@ -965,6 +985,7 @@ def register_commands():
         {"command": "box", "description": "View your caught Pokémon"},
         {"command": "addteam", "description": "Add a Pokémon to your team"},
         {"command": "removeteam", "description": "Remove a Pokémon from your team"},
+        {"command": "swap", "description": "Swap a team Pokémon with a box Pokémon"},
         {"command": "info", "description": "View stats & sprite for a Pokémon"},
         {"command": "duel", "description": "Reply to a trainer to start PvP"},
         {"command": "wild", "description": "Battle a wild Pokémon to gain XP"},
