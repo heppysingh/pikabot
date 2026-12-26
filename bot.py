@@ -281,23 +281,34 @@ def grant_xp_and_evolve(mon: dict, gained_xp: int, chat_id: int | None = None, o
         base = pokedex.get_pokemon(pid)
         stats = pokedex.calc_stats(base, level)
         mon["pokemon_id"] = pid
-        mon["name"] = name
         mon["level"] = level
         mon["max_hp"] = stats["max_hp"]
-        mon["atk"] = stats["atk"]
-        mon["def"] = stats["def"]
-        mon["spd"] = stats["spd"]
         mon["types"] = base.get("types", ["normal"])
+        if mon.get("mega_evolved"):
+            mult = game_data.MEGA_EVOLUTIONS.get(pid, {}).get("stat_mult", 1.25)
+            mon["orig_name"] = base["name"]
+            mon["orig_atk"] = stats["atk"]
+            mon["orig_def"] = stats["def"]
+            mon["orig_spd"] = stats["spd"]
+            mon["atk"] = int(stats["atk"] * mult)
+            mon["def"] = int(stats["def"] * mult)
+            mon["spd"] = int(stats["spd"] * mult)
+        else:
+            mon["name"] = name
+            mon["atk"] = stats["atk"]
+            mon["def"] = stats["def"]
+            mon["spd"] = stats["spd"]
     else:
         stats = {
             "max_hp": mon["max_hp"],
-            "atk": mon["atk"],
-            "def": mon["def"],
-            "spd": mon["spd"],
+            "atk": mon.get("orig_atk", mon["atk"]),
+            "def": mon.get("orig_def", mon["def"]),
+            "spd": mon.get("orig_spd", mon["spd"]),
         }
 
     mon["xp"] = xp
-    db.update_pokemon_progress(mon["id"], pid, name, level, xp, stats)
+    db_name = mon.get("orig_name", name) if mon.get("mega_evolved") else name
+    db.update_pokemon_progress(mon["id"], pid, db_name, level, xp, stats)
 
     if chat_id and owner_id and mon.get("id"):
         for nm in new_moves_unlocked:
@@ -2055,6 +2066,10 @@ def handle_callback(cb: dict):
                 return
             mult = mega_info["stat_mult"]
             old_atk, old_def, old_spd = cur_mon["atk"], cur_mon["def"], cur_mon["spd"]
+            cur_mon["orig_name"] = cur_mon["name"]
+            cur_mon["orig_atk"] = old_atk
+            cur_mon["orig_def"] = old_def
+            cur_mon["orig_spd"] = old_spd
             cur_mon["mega_evolved"] = True
             turn_side["used_mega"] = True
             cur_mon["name"] = mega_info["name"]
