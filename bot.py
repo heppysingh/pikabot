@@ -625,9 +625,11 @@ def handle_team(chat_id: int, user: dict, reply_to: int):
     for i, m in enumerate(team, 1):
         shiny = " ✨" if m["is_shiny"] else ""
         lead = " ⭐ LEAD" if i == 1 else ""
+        cur_xp = m.get("xp") or 0
+        need_xp = game_data.xp_for_next_level(m["level"])
         lines.append(
             f"{i}. <b>{html.escape(m['name'])}{shiny}</b> (Lv.{m['level']}){lead} — "
-            f"HP:{m['max_hp']} ATK:{m['atk']} DEF:{m['def']} SPD:{m['spd']} [<code>#{m['id']}</code>]"
+            f"XP: {cur_xp}/{need_xp} | HP:{m['max_hp']} ATK:{m['atk']} DEF:{m['def']} SPD:{m['spd']} [<code>#{m['id']}</code>]"
         )
     caption = "\n".join(lines)
     try:
@@ -711,11 +713,23 @@ def handle_info(chat_id: int, user: dict, args: str, reply_to: int):
         send_message(chat_id, "You don't own a Pokémon with that ID.", reply_to=reply_to)
         return
     shiny = " ✨ <b>SHINY</b>" if m["is_shiny"] else ""
+    cur_xp = m.get("xp") or 0
+    need_xp = game_data.xp_for_next_level(m["level"])
+    left_xp = max(0, need_xp - cur_xp)
+    evo_line = ""
+    evo = game_data.EVOLUTIONS.get(m["pokemon_id"])
+    if evo:
+        evo_lvl, evo_pid = evo
+        evo_name = pokedex.get_pokemon(evo_pid)["name"]
+        if m["level"] < evo_lvl:
+            total_to_evo = max(0, sum(game_data.xp_for_next_level(lv) for lv in range(m["level"], evo_lvl)) - cur_xp)
+            evo_line = f"\nEvolution: <b>{evo_name}</b> at Lv.{evo_lvl} (<b>{total_to_evo} XP</b> left)"
     caption = (
         f"<b>{html.escape(m['name'])}</b>{shiny} (<code>#{m['id']}</code>)\n"
-        f"Level: <b>{m['level']}</b>\n"
+        f"Level: <b>{m['level']}</b> | XP: <b>{cur_xp}/{need_xp}</b> (<b>{left_xp} XP</b> to next lv)\n"
         f"HP: {m['max_hp']} | ATK: {m['atk']} | DEF: {m['def']} | SPD: {m['spd']}\n"
         f"In Team: {'Yes' if m['in_team'] else 'No'}"
+        f"{evo_line}"
     )
     send_sprite(chat_id, m["pokemon_id"], caption, is_shiny=bool(m["is_shiny"]), reply_to=reply_to)
 
