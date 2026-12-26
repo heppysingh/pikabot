@@ -67,6 +67,28 @@ def init_db():
             )
             """
         )
+        c.execute(
+            """
+            CREATE TABLE IF NOT EXISTS auctions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                chat_id INTEGER NOT NULL,
+                pokemon_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                level INTEGER NOT NULL,
+                is_shiny INTEGER DEFAULT 0,
+                rarity TEXT NOT NULL,
+                start_price INTEGER NOT NULL,
+                min_increment INTEGER NOT NULL,
+                current_bid INTEGER DEFAULT 0,
+                highest_bidder_id INTEGER,
+                highest_bidder_name TEXT,
+                message_id INTEGER,
+                started_at REAL NOT NULL,
+                ends_at REAL NOT NULL,
+                status TEXT DEFAULT 'active'
+            )
+            """
+        )
         # Safe schema migration for existing DBs
         cols = [r["name"] for r in c.execute("PRAGMA table_info(caught)").fetchall()]
         if "xp" not in cols:
@@ -534,3 +556,224 @@ def get_leaderboard(limit: int = 10) -> list:
             (limit,),
         ).fetchall()
         return [dict(r) for r in rows]
+
+
+# ---------- Atomic Sell & Auction Helpers ----------
+
+def sell_pokemon(user_id: int, caught_id: int, payout: int) -> tuple[bool, str, int, dict | None]:
+    """Atomically delete a player's Pokemon and credit Pokecoins (prevents double-sell)."""
+    payout = max(0, int(payout))
+    c = _conn()
+    try:
+        c.execute("BEGIN IMMEDIATE")
+        mon = c.execute(
+            "SELECT * FROM caught WHERE user_id = ? AND id = ?",
+            (user_id, caught_id),
+        ).fetchone()
+        if not mon:
+            c.rollback()
+            return False, "You don't own a Pokémon with that ID.", 0, None
+        total = c.execute(
+            "SELECT COUNT(*) AS cnt FROM caught WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()["cnt"]
+        if total <= 1:
+            c.rollback()
+            return False, "You cannot sell your last remaining Pokémon!", 0, None
+        cur = c.execute(
+            "DELETE FROM caught WHERE user_id = ? AND id = ?",
+            (user_id, caught_id),
+        )
+        if cur.rowcount != 1:
+            c.rollback()
+            return False, "Could not sell that Pokémon right now.", 0, None
+        c.execute(
+            "UPDATE players SET coins = COALESCE(coins, 0) + ? WHERE user_id = ?",
+            (payout, user_id),
+        )
+        row = c.execute("SELECT coins FROM players WHERE user_id = ?", (user_id,)).fetchone()
+        new_bal = int(row["coins"]) if row and row["coins"] is not None else 0
+        c.commit()
+        return True, "Sold!", new_bal, dict(mon)
+    except Exception:
+        c.rollback()
+        raise
+    finally:
+        c.close()
+
+
+def create_auction(
+    chat_id: int,
+    pokemon_id: int,
+    name: str,
+    level: int,
+    is_shiny: bool,
+    rarity: str,
+    start_price: int,
+    min_increment: int,
+    started_at: float,
+    ends_at: float,
+) -> int:
+    with _conn() as c:
+        cur = c.execute(
+            """
+            INSERT INTO auctions (
+                chat_id, pokemon_id, name, level, is_shiny, rarity,
+                start_price, min_increment, current_bid, started_at, ends_at, status
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'active')
+            """,
+            (
+                chat_id,
+                pokemon_id,
+                name,
+                level,
+                1 if is_shiny else 0,
+                rarity,
+                int(start_price),
+                int(min_increment),
+                started_at,
+                ends_at,
+            ),
+        )
+        c.commit()
+        return cur.lastrowid
+
+
+def set_auction_message_id(auction_id: int, message_id: int):
+    with _conn() as c:
+        c.execute("UPDATE auctions SET message_id = ? WHERE id = ?", (message_id, auction_id))
+        c.commit()
+
+
+def get_active_auction(chat_id: int) -> dict | None:
+    with _conn() as c:
+        row = c.execute(
+            "SELECT * FROM auctions WHERE chat_id = ? AND status = 'active' ORDER BY id DESC LIMIT 1",
+            (chat_id,),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def get_auction_by_id(auction_id: int) -> dict | None:
+    with _conn() as c:
+        row = c.execute("SELECT * FROM auctions WHERE id = ?", (auction_id,)).fetchone()
+        return dict(row) if row else None
+
+
+def place_auction_bid(
+    auction_id: int,
+    user_id: int,
+    bidder_name: str,
+    amount: int,
+) -> tuple[bool, str, dict | None]:
+    """Atomically escrow a bid, refunding the previous highest bidder in the same transaction."""
+    amount = int(amount)
+    if amount <= 0:
+        return False, "Bid amount must be a positive number.", None
+
+    c = _conn()
+    try:
+        c.execute("BEGIN IMMEDIATE")
+        auc = c.execute("SELECT * FROM auctions WHERE id = ?", (auction_id,)).fetchone()
+        if not auc or auc["status"] != "active":
+            c.rollback()
+            return False, "This auction has already ended.", None
+        if time.time() >= float(auc["ends_at"]):
+            c.rollback()
+            return False, "Time's up! This auction has already ended.", None
+
+        prev_bid = int(auc["current_bid"] or 0)
+        prev_bidder_id = auc["highest_bidder_id"]
+        min_inc = int(auc["min_increment"])
+        min_required = int(auc["start_price"]) if prev_bidder_id is None else prev_bid + min_inc
+
+        if amount < min_required:
+            c.rollback()
+            return False, f"Minimum bid is {min_required} 🪙!", dict(auc)
+
+        # Ensure bidder row exists
+        prow = c.execute("SELECT coins FROM players WHERE user_id = ?", (user_id,)).fetchone()
+        if not prow:
+            c.rollback()
+            return False, "Use /start first to register as a trainer!", dict(auc)
+        bal = int(prow["coins"] or 0)
+
+        if prev_bidder_id == user_id:
+            cost = amount - prev_bid
+            if bal < cost:
+                c.rollback()
+                return False, f"Not enough Pokécoins! Need {cost} more 🪙 (you have {bal} 🪙).", dict(auc)
+            c.execute("UPDATE players SET coins = COALESCE(coins, 0) - ? WHERE user_id = ?", (cost, user_id))
+        else:
+            if bal < amount:
+                c.rollback()
+                return False, f"Not enough Pokécoins! Need {amount} 🪙 (you have {bal} 🪙).", dict(auc)
+            if prev_bidder_id is not None and prev_bid > 0:
+                c.execute(
+                    "UPDATE players SET coins = COALESCE(coins, 0) + ? WHERE user_id = ?",
+                    (prev_bid, prev_bidder_id),
+                )
+            c.execute("UPDATE players SET coins = COALESCE(coins, 0) - ? WHERE user_id = ?", (amount, user_id))
+
+        c.execute(
+            """
+            UPDATE auctions
+            SET current_bid = ?, highest_bidder_id = ?, highest_bidder_name = ?
+            WHERE id = ?
+            """,
+            (amount, user_id, bidder_name, auction_id),
+        )
+        updated = c.execute("SELECT * FROM auctions WHERE id = ?", (auction_id,)).fetchone()
+        c.commit()
+        return True, f"Bid placed: {amount} 🪙!", dict(updated)
+    except Exception:
+        c.rollback()
+        raise
+    finally:
+        c.close()
+
+
+def finalize_auction(auction_id: int) -> dict | None:
+    """Atomically mark an active auction as ended and return its final snapshot."""
+    c = _conn()
+    try:
+        c.execute("BEGIN IMMEDIATE")
+        auc = c.execute("SELECT * FROM auctions WHERE id = ?", (auction_id,)).fetchone()
+        if not auc or auc["status"] != "active":
+            c.rollback()
+            return None
+        c.execute("UPDATE auctions SET status = 'ended' WHERE id = ?", (auction_id,))
+        c.commit()
+        return dict(auc)
+    except Exception:
+        c.rollback()
+        raise
+    finally:
+        c.close()
+
+
+def cancel_and_refund_active_auctions() -> list[dict]:
+    """Safely refund any active auctions interrupted by a bot restart."""
+    c = _conn()
+    refunded = []
+    try:
+        c.execute("BEGIN IMMEDIATE")
+        rows = c.execute("SELECT * FROM auctions WHERE status = 'active'").fetchall()
+        for auc in rows:
+            prev_bid = int(auc["current_bid"] or 0)
+            prev_bidder_id = auc["highest_bidder_id"]
+            if prev_bidder_id is not None and prev_bid > 0:
+                c.execute(
+                    "UPDATE players SET coins = COALESCE(coins, 0) + ? WHERE user_id = ?",
+                    (prev_bid, prev_bidder_id),
+                )
+            c.execute("UPDATE auctions SET status = 'cancelled' WHERE id = ?", (auc["id"],))
+            refunded.append(dict(auc))
+        c.commit()
+        return refunded
+    except Exception:
+        c.rollback()
+        raise
+    finally:
+        c.close()
