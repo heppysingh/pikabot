@@ -28,6 +28,8 @@ def _get_session() -> requests.Session:
 _spawn_lock = threading.Lock()
 _catch_lock = threading.Lock()
 _auction_lock = threading.Lock()
+_rate_lock = threading.Lock()
+_chat_retry_until: dict[int, float] = {}
 message_counters: dict[int, int] = {}
 battles: dict[str, dict] = {}
 pending_moves: dict[str, dict] = {}
@@ -37,6 +39,20 @@ _next_auction_time: dict[int, float] = {}
 
 
 def tg(method: str, payload: dict | None = None, files: dict | None = None):
+    chat_id = None
+    if payload and "chat_id" in payload:
+        try:
+            chat_id = int(payload["chat_id"])
+        except (TypeError, ValueError):
+            chat_id = None
+
+    if chat_id is not None:
+        with _rate_lock:
+            retry_until = _chat_retry_until.get(chat_id, 0.0)
+        if time.time() < retry_until:
+            if method == "sendChatAction":
+                return {"ok": False, "error_code": 429}
+
     s = _get_session()
     try:
         if files:
@@ -45,14 +61,21 @@ def tg(method: str, payload: dict | None = None, files: dict | None = None):
             resp = s.post(f"{API_BASE}/{method}", json=payload, timeout=20)
         data = resp.json()
         if not data.get("ok"):
+            if data.get("error_code") == 429 and chat_id is not None:
+                retry_after = int(data.get("parameters", {}).get("retry_after", 5))
+                with _rate_lock:
+                    _chat_retry_until[chat_id] = max(_chat_retry_until.get(chat_id, 0.0), time.time() + retry_after)
             print(f"[TG ERROR] {method}: {data}", flush=True)
         return data
-    except requests.RequestException as e:
+    except (requests.RequestException, ValueError) as e:
         print(f"[TG ERROR] {method}: {e}", flush=True)
         return {"ok": False}
 
 
 def send_action(chat_id: int, action: str = "typing"):
+    with _rate_lock:
+        if time.time() < _chat_retry_until.get(chat_id, 0.0):
+            return
     tg("sendChatAction", {"chat_id": chat_id, "action": action})
 
 
@@ -120,7 +143,7 @@ def update_battle_scene(chat_id: int, message_id: int, battle: dict, text: str, 
             if reply_markup:
                 payload["reply_markup"] = json.dumps(reply_markup)
             res = tg("editMessageMedia", payload, files={"battle_photo": ("battle.png", img_buf, "image/png")})
-            if res.get("ok"):
+            if res.get("ok") or res.get("error_code") == 429:
                 return
     except Exception as e:
         print(f"[BATTLE IMG UPDATE ERROR] {e}", flush=True)
