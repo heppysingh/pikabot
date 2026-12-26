@@ -1569,6 +1569,7 @@ def handle_callback(cb: dict):
                 answer_callback(cb_id, "You don't own the required Mega Stone!", show_alert=True)
                 return
             mult = mega_info["stat_mult"]
+            old_atk, old_def, old_spd = cur_mon["atk"], cur_mon["def"], cur_mon["spd"]
             cur_mon["mega_evolved"] = True
             turn_side["used_mega"] = True
             cur_mon["name"] = mega_info["name"]
@@ -1576,8 +1577,14 @@ def handle_callback(cb: dict):
             cur_mon["def"] = int(cur_mon["def"] * mult)
             cur_mon["spd"] = int(cur_mon["spd"] * mult)
             answer_callback(cb_id, f"Mega Evolved into {mega_info['name']}!")
-            text, kb = render_battle(battle, log=f"💎 {turn_side['name']}'s Pokémon Mega Evolved into <b>{mega_info['name']}</b>!")
-            edit_message(chat_id, message_id, text, reply_markup=kb, is_photo=is_photo)
+            text, kb = render_battle(
+                battle,
+                log=(
+                    f"💎 {turn_side['name']}'s Pokémon Mega Evolved into <b>{mega_info['name']}</b>!\n"
+                    f"ATK {old_atk}→<b>{cur_mon['atk']}</b> | DEF {old_def}→<b>{cur_mon['def']}</b> | SPD {old_spd}→<b>{cur_mon['spd']}</b>"
+                ),
+            )
+            update_battle_scene(chat_id, message_id, battle, text, reply_markup=kb)
             return
 
         if action == "itemmenu":

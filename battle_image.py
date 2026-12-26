@@ -75,6 +75,37 @@ def _fetch_url_path(url: str) -> str | None:
     return None
 
 
+def _mega_slug(name: str) -> str | None:
+    """Convert 'Mega Charizard X' -> 'charizard-megax', 'Mega Gengar' -> 'gengar-mega'."""
+    low = (name or "").lower().strip()
+    if not low.startswith("mega "):
+        return None
+    rest = low[5:].strip().split()
+    if len(rest) == 2 and rest[1] in ("x", "y"):
+        return f"{rest[0]}-mega{rest[1]}"
+    return f"{rest[0]}-mega"
+
+
+def _fetch_mega_sprite_path(name: str, back: bool = False) -> str | None:
+    slug = _mega_slug(name)
+    if not slug:
+        return None
+    folder = "gen5-back" if back else "gen5"
+    path = os.path.join(SPRITES_DIR, f"mega_{slug}_{'back' if back else 'front'}.png")
+    if os.path.isfile(path):
+        return path
+    url = f"https://play.pokemonshowdown.com/sprites/{folder}/{slug}.png"
+    try:
+        resp = requests.get(url, timeout=8)
+        if resp.status_code == 200 and resp.content:
+            with open(path, "wb") as f:
+                f.write(resp.content)
+            return path
+    except requests.RequestException:
+        pass
+    return None
+
+
 def build_battle_image(
     p1_mon: dict,
     p2_mon: dict,
@@ -100,9 +131,16 @@ def build_battle_image(
     draw.ellipse([15, 170, 210, 214], fill=(150, 204, 118, 255), outline=(82, 128, 64, 255), width=2)
 
     # Fetch sprites in parallel (cached locally)
+    def _get_mon_path(mon: dict, back: bool) -> str | None:
+        if mon.get("mega_evolved"):
+            mp = _fetch_mega_sprite_path(mon.get("name", ""), back=back)
+            if mp:
+                return mp
+        return _fetch_sprite_path(mon["pokemon_id"], back, bool(mon.get("is_shiny")))
+
     with ThreadPoolExecutor(max_workers=4) as ex:
-        f1 = ex.submit(_fetch_sprite_path, p1_mon["pokemon_id"], True, bool(p1_mon.get("is_shiny")))
-        f2 = ex.submit(_fetch_sprite_path, p2_mon["pokemon_id"], False, bool(p2_mon.get("is_shiny")))
+        f1 = ex.submit(_get_mon_path, p1_mon, True)
+        f2 = ex.submit(_get_mon_path, p2_mon, False)
         ft = ex.submit(_fetch_url_path, trainer_sprite_url) if trainer_sprite_url else None
         fp = ex.submit(_fetch_url_path, player_sprite_url) if player_sprite_url else None
         path1, path2 = f1.result(), f2.result()
