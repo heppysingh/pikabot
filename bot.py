@@ -1018,29 +1018,43 @@ def handle_candy(chat_id: int, user: dict, args: str, reply_to: int):
     send_message(chat_id, f"🍬 Used a <b>Rare Candy</b> on <b>{html.escape(mon['name'])}</b>!\n" + "\n".join(msgs), reply_to=reply_to)
 
 
-def handle_store(chat_id: int, user: dict, reply_to: int):
-    db.upsert_player(user["id"], user.get("username", ""), user.get("first_name", ""))
-    coins = db.get_coins(user["id"])
+def _render_store_page(user_id: int, section: str = "items") -> tuple[str, dict]:
+    coins = db.get_coins(user_id)
+    if section == "mega":
+        lines = [
+            f"💎 <b>PokéMart — Mega Stones</b>",
+            f"Your balance: <b>{coins} 🪙 Pokécoins</b>",
+            "",
+        ]
+        btns = []
+        for key, item in game_data.STORE_ITEMS.items():
+            if item["category"] == "megastone":
+                owned = " ✅" if db.get_item_qty(user_id, key) > 0 else ""
+                lines.append(f"• {item['name']} — <b>{item['price']} 🪙</b>{owned}")
+                btns.append({"text": f"{item['name']} ({item['price']})", "callback_data": f"buy:{user_id}:{key}"})
+        rows = [btns[i:i + 2] for i in range(0, len(btns), 2)]
+        rows.append([{"text": "↩️ Back to Items & Balls", "callback_data": f"shop:{user_id}:items"}])
+        return "\n".join(lines), {"inline_keyboard": rows}
+
     lines = [
-        f"🛒 <b>PokéMart</b> — Your balance: <b>{coins} 🪙 Pokécoins</b>",
+        f"🛒 <b>PokéMart — Items &amp; Poké Balls</b>",
+        f"Your balance: <b>{coins} 🪙 Pokécoins</b>",
         "",
-        "<b>Items, Berries &amp; Poké Balls:</b>",
     ]
-    ball_buttons = []
-    mega_buttons = []
+    btns = []
     for key, item in game_data.STORE_ITEMS.items():
         if item["category"] in ("ball", "candy", "battle_item"):
             lines.append(f"• {item['name']} — <b>{item['price']} 🪙</b>")
-            ball_buttons.append({"text": f"{item['name']} ({item['price']})", "callback_data": f"buy:{user['id']}:{key}"})
-    lines.append("\n<b>Mega Stones (High Price):</b>")
-    for key, item in game_data.STORE_ITEMS.items():
-        if item["category"] == "megastone":
-            lines.append(f"• {item['name']} — <b>{item['price']} 🪙</b>")
-            mega_buttons.append([{"text": f"💎 {item['name']} ({item['price']} 🪙)", "callback_data": f"buy:{user['id']}:{key}"}])
+            btns.append({"text": f"{item['name']} ({item['price']})", "callback_data": f"buy:{user_id}:{key}"})
+    rows = [btns[i:i + 2] for i in range(0, len(btns), 2)]
+    rows.append([{"text": "💎 Mega Stones Section →", "callback_data": f"shop:{user_id}:mega"}])
+    return "\n".join(lines), {"inline_keyboard": rows}
 
-    item_rows = [ball_buttons[i:i + 2] for i in range(0, len(ball_buttons), 2)]
-    keyboard = item_rows + mega_buttons
-    send_message(chat_id, "\n".join(lines), reply_to=reply_to, reply_markup={"inline_keyboard": keyboard})
+
+def handle_store(chat_id: int, user: dict, reply_to: int):
+    db.upsert_player(user["id"], user.get("username", ""), user.get("first_name", ""))
+    text, kb = _render_store_page(user["id"], "items")
+    send_message(chat_id, text, reply_to=reply_to, reply_markup=kb)
 
 
 def handle_bag(chat_id: int, user: dict, reply_to: int):
@@ -1401,6 +1415,17 @@ def handle_callback(cb: dict):
             f"• <b>{tr['p2_name']}</b> received <b>{html.escape(tr['m1']['name'])}</b> (<code>#{tr['m1']['id']}</code>)\n"
             f"<i>(Both placed in /box — use /addteam or /swap to add them to your team.)</i>{extra}",
         )
+        return
+
+    # Store section switcher
+    if data.startswith("shop:"):
+        _, owner_id, section = data.split(":")
+        if user["id"] != int(owner_id):
+            answer_callback(cb_id, "Open your own /store to browse!", show_alert=True)
+            return
+        answer_callback(cb_id)
+        text, kb = _render_store_page(user["id"], section)
+        edit_message(chat_id, message_id, text, reply_markup=kb)
         return
 
     # Store purchase
