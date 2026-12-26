@@ -1287,15 +1287,18 @@ def _finish_auction(auction_id: int):
         send_message(chat_id, final_text)
 
 
-def start_auction(chat_id: int) -> dict | None:
+def start_auction(chat_id: int, forced_pokemon: dict | None = None) -> dict | None:
     with _auction_lock:
         existing = db.get_active_auction(chat_id)
         if existing:
             return existing
-        rolled = game_data.roll_auction_pokemon(
-            pokedex.get_pokemon,
-            shiny_chance=config.AUCTION_SHINY_CHANCE,
-        )
+        if forced_pokemon is not None:
+            rolled = forced_pokemon
+        else:
+            rolled = game_data.roll_auction_pokemon(
+                pokedex.get_pokemon,
+                shiny_chance=config.AUCTION_SHINY_CHANCE,
+            )
         now = time.time()
         ends_at = now + config.AUCTION_DURATION_SECONDS
         aid = db.create_auction(
@@ -1606,9 +1609,104 @@ def handle_admin(chat_id: int, user: dict, reply_to: int):
         f"• Total caught Pokémon: <b>{st['caught']}</b>\n"
         f"• Active battles: <b>{len(battles)}</b>\n\n"
         "<b>Commands:</b>\n"
-        "• <code>/give @username &lt;amount&gt;</code> — Give Pokécoins",
+        "• <code>/give @username &lt;amount&gt;</code> — Give Pokécoins\n"
+        "• <code>/startauction [shiny] [name|#id] [level]</code> — Start a 5-min auction now",
         reply_to=reply_to,
     )
+
+
+def _lookup_pokemon_by_query(query: str) -> dict | None:
+    """Resolve a Pokemon by numeric ID (1-1025) or name via PokeAPI/cache."""
+    q = query.strip().lower().lstrip("#")
+    if not q:
+        return None
+    if q.isdigit():
+        pid = int(q)
+        if 1 <= pid <= 1025:
+            return pokedex.get_pokemon(pid)
+        return None
+    try:
+        resp = _get_session().get(f"https://pokeapi.co/api/v2/pokemon/{q}", timeout=8)
+        if resp.status_code == 200:
+            d = resp.json()
+            return pokedex.get_pokemon(d["id"])
+    except requests.RequestException:
+        pass
+    return None
+
+
+def handle_startauction(chat_id: int, user: dict, args: str, reply_to: int):
+    if user["id"] not in ADMIN_IDS:
+        send_message(chat_id, "⛔ Admin only.", reply_to=reply_to)
+        return
+    if db.get_active_auction(chat_id):
+        send_message(
+            chat_id,
+            "⚠️ An auction is already active in this chat! Wait for it to finish before starting another.",
+            reply_to=reply_to,
+        )
+        return
+
+    raw = args.strip()
+    forced_pokemon = None
+    if raw:
+        tokens = raw.lower().split()
+        is_shiny = False
+        if "shiny" in tokens:
+            is_shiny = True
+            tokens = [t for t in tokens if t != "shiny"]
+        if not tokens:
+            send_message(
+                chat_id,
+                "Usage: <code>/startauction [shiny] [name|#id] [level]</code>\n"
+                "Examples: <code>/startauction</code>, <code>/startauction mewtwo</code>, "
+                "<code>/startauction shiny charizard 50</code>, <code>/startauction #150 60</code>",
+                reply_to=reply_to,
+            )
+            return
+
+        custom_level = None
+        if len(tokens) >= 2 and tokens[-1].isdigit():
+            custom_level = int(tokens.pop())
+            if not (1 <= custom_level <= 100):
+                send_message(chat_id, "❌ Level must be between 1 and 100.", reply_to=reply_to)
+                return
+
+        query = "-".join(tokens)
+        info = _lookup_pokemon_by_query(query)
+        if not info:
+            send_message(chat_id, f"❌ Pokémon <b>{html.escape(query)}</b> not found.", reply_to=reply_to)
+            return
+
+        rarity = game_data.get_pokemon_rarity(info)
+        cfg = game_data.RARITY_CONFIG[rarity]
+        if custom_level is None:
+            lo, hi = cfg["level_range"]
+            level = random.randint(lo, hi)
+        else:
+            level = custom_level
+        if not is_shiny:
+            is_shiny = random.random() < config.AUCTION_SHINY_CHANCE
+        forced_pokemon = {
+            "pokemon_id": info["id"],
+            "name": info["name"],
+            "types": info.get("types", ["normal"]),
+            "info": info,
+            "level": level,
+            "is_shiny": is_shiny,
+            "rarity": rarity,
+            "start_price": game_data.get_auction_start_price(info, level, is_shiny=is_shiny),
+            "min_increment": game_data.get_auction_min_increment(rarity, is_shiny=is_shiny),
+        }
+
+    # Push next auto-auction window forward so an automatic auction doesn't overlap soon after
+    _next_auction_time[chat_id] = time.time() + random.randint(
+        config.AUCTION_MIN_INTERVAL_SECONDS,
+        config.AUCTION_MAX_INTERVAL_SECONDS,
+    )
+    auc = start_auction(chat_id, forced_pokemon=forced_pokemon)
+    if not auc:
+        send_message(chat_id, "❌ Could not start auction.", reply_to=reply_to)
 
 
 def handle_give(chat_id: int, user: dict, args: str, reply_to: int):
@@ -2304,6 +2402,9 @@ def process_message(message: dict):
         elif cmd == "/give":
             send_action(chat_id, "typing")
             handle_give(chat_id, user, args, reply_to)
+        elif cmd == "/startauction":
+            send_action(chat_id, "typing")
+            handle_startauction(chat_id, user, args, reply_to)
         elif cmd == "/gym":
             send_action(chat_id, "upload_photo")
             handle_gym(chat_id, user, reply_to)
