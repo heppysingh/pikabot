@@ -370,7 +370,7 @@ def render_battle(battle: dict, log: str = "") -> tuple[str, dict]:
             {"text": f"{moves[3]['name']} ({moves[3]['type'].capitalize()})", "callback_data": f"b:{bid}:mv:3"},
         ],
     ]
-    extra_row = []
+    extra_row = [{"text": "🧪 Items", "callback_data": f"b:{bid}:itemmenu"}]
     if battle.get("is_wild"):
         extra_row.append({"text": "⚾ Catch", "callback_data": f"b:{bid}:catchmenu"})
     mega_info = game_data.MEGA_EVOLUTIONS.get(turn_mon["pokemon_id"])
@@ -794,10 +794,12 @@ def handle_wild(chat_id: int, user: dict, reply_to: int):
         send_message(chat_id, "You have no Pokémon in your team! Use /start or /addteam.", reply_to=reply_to)
         return
 
-    # Wild Pokemon spawns within +-3 levels of the leading Pokemon
+    # Wild Pokemon spawns within +-3 levels of the leading Pokemon, from player's current region
+    region = db.get_region(user["id"])
+    reg_info = game_data.REGIONS.get(region, game_data.REGIONS["kanto"])
     lead_level = t1[0]["level"]
     wild_level = max(2, lead_level + random.randint(-3, 3))
-    info, _, is_shiny = pokedex.random_wild_pokemon()
+    info, _, is_shiny = pokedex.random_wild_pokemon(reg_info["min_id"], reg_info["max_id"])
     stats = pokedex.calc_stats(info, wild_level)
     wild_mon = {
         "id": None,
@@ -1018,12 +1020,12 @@ def handle_store(chat_id: int, user: dict, reply_to: int):
     lines = [
         f"🛒 <b>PokéMart</b> — Your balance: <b>{coins} 🪙 Pokécoins</b>",
         "",
-        "<b>Items & Poké Balls:</b>",
+        "<b>Items, Berries &amp; Poké Balls:</b>",
     ]
     ball_buttons = []
     mega_buttons = []
     for key, item in game_data.STORE_ITEMS.items():
-        if item["category"] in ("ball", "candy"):
+        if item["category"] in ("ball", "candy", "battle_item"):
             lines.append(f"• {item['name']} — <b>{item['price']} 🪙</b>")
             ball_buttons.append({"text": f"{item['name']} ({item['price']})", "callback_data": f"buy:{user['id']}:{key}"})
     lines.append("\n<b>Mega Stones (High Price):</b>")
@@ -1078,7 +1080,7 @@ def _build_npc_team(team_spec: list[tuple[int, str, int]]) -> list[dict]:
     return team
 
 
-def _start_npc_battle(chat_id: int, user: dict, reply_to: int, npc: dict, mode: str, idx: int):
+def _start_npc_battle(chat_id: int, user: dict, reply_to: int, npc: dict, mode: str, idx: int, region: str = "kanto"):
     ensure_starter(chat_id, user, reply_to=reply_to)
     t1 = _prepare_battle_team(db.get_team(user["id"]))
     if not t1:
@@ -1093,6 +1095,7 @@ def _start_npc_battle(chat_id: int, user: dict, reply_to: int, npc: dict, mode: 
         "is_npc": True,
         "npc_mode": mode,
         "npc_idx": idx,
+        "npc_region": region,
         "npc": npc,
         "trainer_sprite": npc.get("sprite"),
         "player_sprite": player_sprite,
@@ -1133,57 +1136,102 @@ def _start_npc_battle(chat_id: int, user: dict, reply_to: int, npc: dict, mode: 
 
 def handle_gym(chat_id: int, user: dict, reply_to: int):
     ensure_starter(chat_id, user, reply_to=reply_to)
-    prog = db.get_progress(user["id"])
+    region = db.get_region(user["id"])
+    gyms = game_data.get_region_gyms(region)
+    reg_name = game_data.REGIONS[region]["name"]
+    prog = db.get_progress(user["id"], region)
     idx = prog["gym"]
-    if idx >= len(game_data.KANTO_GYMS):
+    if idx >= len(gyms):
         send_message(
             chat_id,
-            "🏆 You already defeated all 8 Kanto Gym Leaders! Challenge the League with <code>/elite</code>!",
+            f"🏆 You already defeated all {len(gyms)} {reg_name} Gym Leaders! Challenge the League with <code>/elite</code>!",
             reply_to=reply_to,
         )
         return
-    _start_npc_battle(chat_id, user, reply_to, game_data.KANTO_GYMS[idx], "gym", idx)
+    _start_npc_battle(chat_id, user, reply_to, gyms[idx], "gym", idx, region=region)
 
 
 def handle_elite(chat_id: int, user: dict, reply_to: int):
     ensure_starter(chat_id, user, reply_to=reply_to)
-    prog = db.get_progress(user["id"])
-    if prog["gym"] < len(game_data.KANTO_GYMS):
+    region = db.get_region(user["id"])
+    gyms = game_data.get_region_gyms(region)
+    elites = game_data.get_region_elite(region)
+    reg_name = game_data.REGIONS[region]["name"]
+    prog = db.get_progress(user["id"], region)
+    if prog["gym"] < len(gyms):
         send_message(
             chat_id,
-            f"🔒 Defeat all 8 Kanto Gym Leaders first! Progress: <b>{prog['gym']}/8</b> badges. Use <code>/gym</code>.",
+            f"🔒 Defeat all {len(gyms)} {reg_name} Gym Leaders first! Progress: <b>{prog['gym']}/{len(gyms)}</b> badges. Use <code>/gym</code>.",
             reply_to=reply_to,
         )
         return
     idx = prog["elite"]
-    if idx >= len(game_data.KANTO_ELITE_FOUR):
+    if idx >= len(elites):
         send_message(
             chat_id,
-            "👑 You are already the <b>Kanto Pokémon League Champion</b>! See your badges with <code>/badges</code>.",
+            f"👑 You are already the <b>{reg_name} Pokémon League Champion</b>! Use <code>/fly &lt;region&gt;</code> to travel or <code>/badges</code> to view badges.",
             reply_to=reply_to,
         )
         return
-    _start_npc_battle(chat_id, user, reply_to, game_data.KANTO_ELITE_FOUR[idx], "elite", idx)
+    _start_npc_battle(chat_id, user, reply_to, elites[idx], "elite", idx, region=region)
 
 
 def handle_badges(chat_id: int, user: dict, reply_to: int):
     db.upsert_player(user["id"], user.get("username", ""), user.get("first_name", ""))
-    prog = db.get_progress(user["id"])
-    earned = [g["badge"] for g in game_data.KANTO_GYMS[: prog["gym"]]]
-    lines = [f"🏅 <b>{user_label(user)}'s Kanto Badges ({len(earned)}/8):</b>"]
+    region = db.get_region(user["id"])
+    reg_name = game_data.REGIONS[region]["name"]
+    gyms = game_data.get_region_gyms(region)
+    elites = game_data.get_region_elite(region)
+    prog = db.get_progress(user["id"], region)
+    earned = [g["badge"] for g in gyms[: prog["gym"]]]
+    lines = [
+        f"🌍 Region: <b>{reg_name}</b> | Fly Tokens: <b>{db.get_item_qty(user['id'], 'flytoken')}</b>",
+        f"🏅 <b>{user_label(user)}'s {reg_name} Badges ({len(earned)}/{len(gyms)}):</b>",
+    ]
     if earned:
         lines.append("\n".join(f"• {b}" for b in earned))
     else:
-        lines.append("No badges yet. Challenge Brock with <code>/gym</code>!")
-    if prog["gym"] < len(game_data.KANTO_GYMS):
-        nxt = game_data.KANTO_GYMS[prog["gym"]]
+        lines.append(f"No badges yet. Challenge {gyms[0]['name']} with <code>/gym</code>!")
+    if prog["gym"] < len(gyms):
+        nxt = gyms[prog["gym"]]
         lines.append(f"\nNext Gym: <b>{nxt['name']}</b> ({nxt['city']})")
-    elif prog["elite"] < len(game_data.KANTO_ELITE_FOUR):
-        nxt = game_data.KANTO_ELITE_FOUR[prog["elite"]]
+    elif prog["elite"] < len(elites):
+        nxt = elites[prog["elite"]]
         lines.append(f"\nNext League Battle: <b>{nxt['name']}</b> ({nxt['title']}) — use <code>/elite</code>")
     else:
-        lines.append("\n👑 <b>Kanto Champion!</b>")
+        lines.append(f"\n👑 <b>{reg_name} Champion!</b> Use <code>/fly sinnoh</code> or <code>/fly kalos</code> to travel.")
     send_message(chat_id, "\n".join(lines), reply_to=reply_to)
+
+
+def handle_fly(chat_id: int, user: dict, args: str, reply_to: int):
+    db.upsert_player(user["id"], user.get("username", ""), user.get("first_name", ""))
+    cur = db.get_region(user["id"])
+    target = args.strip().lower()
+    tokens = db.get_item_qty(user["id"], "flytoken")
+    if not target or target not in game_data.REGIONS:
+        opts = ", ".join(f"<code>{r}</code>" for r in game_data.REGIONS)
+        send_message(
+            chat_id,
+            f"✈️ Current region: <b>{game_data.REGIONS[cur]['name']}</b>\n"
+            f"Fly Tokens: <b>{tokens}</b>\n\n"
+            f"Usage: <code>/fly &lt;region&gt;</code> ({opts})\n"
+            f"<i>Defeat a region's Elite Four &amp; Champion to earn a Fly Token!</i>",
+            reply_to=reply_to,
+        )
+        return
+    if target == cur:
+        send_message(chat_id, f"You are already in <b>{game_data.REGIONS[cur]['name']}</b>!", reply_to=reply_to)
+        return
+    if not db.consume_item(user["id"], "flytoken", 1):
+        send_message(chat_id, "🔒 You need a <b>Fly Token</b>! Beat the Elite Four &amp; Champion to earn one.", reply_to=reply_to)
+        return
+    db.set_region(user["id"], target)
+    send_message(
+        chat_id,
+        f"✈️ <b>{user_label(user)}</b> flew to <b>{game_data.REGIONS[target]['name']}</b>!\n"
+        f"Wild Pokémon in <code>/wild</code> and gyms in <code>/gym</code> are now from <b>{game_data.REGIONS[target]['name']}</b>!",
+        reply_to=reply_to,
+    )
 
 
 def handle_admin(chat_id: int, user: dict, reply_to: int):
@@ -1231,10 +1279,11 @@ def handle_help(chat_id: int, reply_to: int):
         "🎮 <b>PokéBot Commands</b>\n"
         "/start — Meet Professor Oak, pick gender &amp; starter\n"
         "/catch &lt;name&gt; — Catch the wild Pokémon in chat (alias: /c)\n"
-        "/wild — Battle &amp; catch a wild Pokémon (±3 lv of your lead)\n"
-        "/gym — Challenge the next Kanto Gym Leader\n"
-        "/elite — Challenge the Kanto Elite Four &amp; Champion (8 badges)\n"
-        "/badges — View your earned Kanto badges &amp; progress\n"
+        "/wild — Battle &amp; catch a wild Pokémon in your region (±3 lv of lead)\n"
+        "/gym — Challenge your current region's next Gym Leader\n"
+        "/elite — Challenge the Elite Four &amp; Champion (earn Fly Token!)\n"
+        "/badges — View your earned badges, region &amp; Fly Tokens\n"
+        "/fly &lt;region&gt; — Travel to kanto, sinnoh, or kalos (1 Fly Token)\n"
         "/duel (reply) — Challenge another trainer to PvP\n"
         "/trade &lt;my_id&gt; &lt;their_id&gt; (reply) — Trade Pokémon (with trade evolutions!)\n"
         "/team — View your active team (with mini sprites)\n"
@@ -1244,7 +1293,7 @@ def handle_help(chat_id: int, reply_to: int):
         "/removeteam &lt;id&gt; — Remove Pokémon from your team\n"
         "/info &lt;id&gt; — View Pokémon stats &amp; sprite\n"
         "/pokedex [shiny] &lt;name or #id&gt; — Look up a Pokémon &amp; sprite\n"
-        "/store — Buy Poké Balls, Rare Candy &amp; Mega Stones\n"
+        "/store — Buy Poké Balls, Potions, Berries, Rare Candy &amp; Mega Stones\n"
         "/bag — View your Pokécoins &amp; items\n"
         "/candy &lt;id&gt; — Use a Rare Candy to instantly level up\n"
         "/leaderboard — View top trainers",
@@ -1488,6 +1537,46 @@ def handle_callback(cb: dict):
             edit_message(chat_id, message_id, text, reply_markup=kb, is_photo=is_photo)
             return
 
+        if action == "itemmenu":
+            inv = db.get_inventory(turn_side["id"])
+            buttons = []
+            for key, item in game_data.STORE_ITEMS.items():
+                if item["category"] == "battle_item" and inv.get(key, 0) > 0:
+                    buttons.append([{"text": f"{item['name']} (×{inv[key]})", "callback_data": f"b:{bid}:useitem:{key}"}])
+            if not buttons:
+                answer_callback(cb_id, "No potions or berries! Buy some in /store.", show_alert=True)
+                return
+            buttons.append([{"text": "↩️ Back", "callback_data": f"b:{bid}:back"}])
+            answer_callback(cb_id)
+            text, _ = render_battle(battle, log="Choose an item to use:")
+            edit_message(chat_id, message_id, text, reply_markup={"inline_keyboard": buttons}, is_photo=is_photo)
+            return
+
+        if action == "useitem":
+            item_key = parts[3]
+            item = game_data.STORE_ITEMS.get(item_key)
+            if not item or item["category"] != "battle_item" or not db.consume_item(turn_side["id"], item_key, 1):
+                answer_callback(cb_id, "You don't have that item!", show_alert=True)
+                return
+            cur_mon = active_mon(turn_side)
+            if item.get("heal"):
+                healed = min(item["heal"], cur_mon["max_hp"] - cur_mon["battle_hp"])
+                cur_mon["battle_hp"] += healed
+                log = f"🧪 {turn_side['name']} used {item['name']} on {cur_mon['name']} (+{healed} HP)!"
+            elif item.get("cure_status"):
+                cur_mon["status"] = None
+                log = f"🫐 {turn_side['name']} used {item['name']} on {cur_mon['name']}! Status cured!"
+            else:
+                log = f"Used {item['name']}!"
+            answer_callback(cb_id, f"Used {item['name']}!")
+            if battle.get("is_wild") or battle.get("is_npc"):
+                _run_wild_turn(chat_id, message_id, battle, log)
+                return
+            battle["turn"] = opp_key
+            text, kb = render_battle(battle, log=log)
+            edit_message(chat_id, message_id, text, reply_markup=kb, is_photo=is_photo)
+            return
+
         if action == "catchmenu":
             if not battle.get("is_wild"):
                 answer_callback(cb_id, "You can't catch a trainer's Pokémon!", show_alert=True)
@@ -1639,14 +1728,21 @@ def handle_callback(cb: dict):
                         coin_msg = f"\n🪙 +{coins_won} Pokécoins!"
                     elif battle.get("is_npc"):
                         npc = battle["npc"]
+                        reg = battle.get("npc_region", "kanto")
                         coins_won = npc.get("reward", 200)
                         db.add_coins(turn_side["id"], coins_won)
                         if battle.get("npc_mode") == "gym":
-                            db.set_gym_progress(turn_side["id"], battle["npc_idx"] + 1)
+                            db.set_gym_progress(turn_side["id"], battle["npc_idx"] + 1, reg)
                             coin_msg = f"\n\n<b>{npc['name']}</b>: \"{npc['win']}\"\n🏅 Earned <b>{npc['badge']}</b>! | +{coins_won} 🪙"
                         else:
-                            db.set_elite_progress(turn_side["id"], battle["npc_idx"] + 1)
-                            coin_msg = f"\n\n<b>{npc['name']}</b>: \"{npc['win']}\"\n👑 League Victory! | +{coins_won} 🪙"
+                            elites = game_data.get_region_elite(reg)
+                            new_idx = battle["npc_idx"] + 1
+                            db.set_elite_progress(turn_side["id"], new_idx, reg)
+                            extra_token = ""
+                            if new_idx >= len(elites):
+                                db.add_item(turn_side["id"], "flytoken", 1)
+                                extra_token = "\n✈️ Earned a <b>Fly Token</b>! Use <code>/fly &lt;region&gt;</code> to travel!"
+                            coin_msg = f"\n\n<b>{npc['name']}</b>: \"{npc['win']}\"\n👑 League Victory! | +{coins_won} 🪙{extra_token}"
                     else:
                         db.record_pvp_result(turn_side["id"], opp_side["id"])
                         db.add_coins(turn_side["id"], 100)
@@ -1746,6 +1842,9 @@ def process_message(message: dict):
         elif cmd == "/badges":
             send_action(chat_id, "typing")
             handle_badges(chat_id, user, reply_to)
+        elif cmd == "/fly":
+            send_action(chat_id, "typing")
+            handle_fly(chat_id, user, args, reply_to)
         elif cmd == "/pokedex":
             send_action(chat_id, "upload_photo")
             handle_pokedex(chat_id, args, reply_to)
@@ -1793,7 +1892,8 @@ def register_commands():
         {"command": "candy", "description": "Use a Rare Candy to level up a Pokémon"},
         {"command": "gym", "description": "Challenge the next Kanto Gym Leader"},
         {"command": "elite", "description": "Challenge the Kanto Elite Four"},
-        {"command": "badges", "description": "View your earned Kanto badges"},
+        {"command": "badges", "description": "View your earned badges & progress"},
+        {"command": "fly", "description": "Use a Fly Token to travel regions"},
         {"command": "pokedex", "description": "Look up a Pokémon sprite and stats"},
         {"command": "trade", "description": "Reply to a trainer to trade Pokémon"},
         {"command": "leaderboard", "description": "Top trainers by wins & caught"},

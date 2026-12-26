@@ -82,6 +82,10 @@ def init_db():
             c.execute("ALTER TABLE players ADD COLUMN elite_progress INTEGER DEFAULT 0")
         if "gender" not in pcols:
             c.execute("ALTER TABLE players ADD COLUMN gender TEXT DEFAULT 'boy'")
+        if "region" not in pcols:
+            c.execute("ALTER TABLE players ADD COLUMN region TEXT DEFAULT 'kanto'")
+        if "region_progress" not in pcols:
+            c.execute("ALTER TABLE players ADD COLUMN region_progress TEXT DEFAULT '{}'")
         c.commit()
 
 
@@ -333,24 +337,80 @@ def set_gender(user_id: int, gender: str):
         c.commit()
 
 
-def get_progress(user_id: int) -> dict:
+def get_region(user_id: int) -> str:
     with _conn() as c:
-        row = c.execute(
-            "SELECT COALESCE(gym_progress, 0) AS gym, COALESCE(elite_progress, 0) AS elite FROM players WHERE user_id = ?",
-            (user_id,),
-        ).fetchone()
-        return {"gym": int(row["gym"]), "elite": int(row["elite"])} if row else {"gym": 0, "elite": 0}
+        row = c.execute("SELECT region FROM players WHERE user_id = ?", (user_id,)).fetchone()
+        r = row["region"] if row and row["region"] else "kanto"
+        return r if r in ("kanto", "sinnoh", "kalos") else "kanto"
 
 
-def set_gym_progress(user_id: int, value: int):
+def set_region(user_id: int, region: str):
+    if region not in ("kanto", "sinnoh", "kalos"):
+        return
     with _conn() as c:
-        c.execute("UPDATE players SET gym_progress = ? WHERE user_id = ?", (value, user_id))
+        c.execute("UPDATE players SET region = ? WHERE user_id = ?", (region, user_id))
         c.commit()
 
 
-def set_elite_progress(user_id: int, value: int):
+def get_progress(user_id: int, region: str | None = None) -> dict:
+    import json as _json
     with _conn() as c:
-        c.execute("UPDATE players SET elite_progress = ? WHERE user_id = ?", (value, user_id))
+        row = c.execute(
+            "SELECT COALESCE(gym_progress, 0) AS gym, COALESCE(elite_progress, 0) AS elite, "
+            "COALESCE(region, 'kanto') AS region, COALESCE(region_progress, '{}') AS rp "
+            "FROM players WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()
+        if not row:
+            return {"gym": 0, "elite": 0}
+        reg = region or row["region"] or "kanto"
+        if reg == "kanto":
+            return {"gym": int(row["gym"]), "elite": int(row["elite"])}
+        try:
+            rp = _json.loads(row["rp"] or "{}")
+        except (TypeError, _json.JSONDecodeError):
+            rp = {}
+        entry = rp.get(reg, {})
+        return {"gym": int(entry.get("gym", 0)), "elite": int(entry.get("elite", 0))}
+
+
+def set_gym_progress(user_id: int, value: int, region: str = "kanto"):
+    import json as _json
+    if region == "kanto":
+        with _conn() as c:
+            c.execute("UPDATE players SET gym_progress = ? WHERE user_id = ?", (value, user_id))
+            c.commit()
+        return
+    with _conn() as c:
+        row = c.execute("SELECT COALESCE(region_progress, '{}') AS rp FROM players WHERE user_id = ?", (user_id,)).fetchone()
+        try:
+            rp = _json.loads(row["rp"] or "{}") if row else {}
+        except (TypeError, _json.JSONDecodeError):
+            rp = {}
+        entry = rp.get(region, {"gym": 0, "elite": 0})
+        entry["gym"] = value
+        rp[region] = entry
+        c.execute("UPDATE players SET region_progress = ? WHERE user_id = ?", (_json.dumps(rp), user_id))
+        c.commit()
+
+
+def set_elite_progress(user_id: int, value: int, region: str = "kanto"):
+    import json as _json
+    if region == "kanto":
+        with _conn() as c:
+            c.execute("UPDATE players SET elite_progress = ? WHERE user_id = ?", (value, user_id))
+            c.commit()
+        return
+    with _conn() as c:
+        row = c.execute("SELECT COALESCE(region_progress, '{}') AS rp FROM players WHERE user_id = ?", (user_id,)).fetchone()
+        try:
+            rp = _json.loads(row["rp"] or "{}") if row else {}
+        except (TypeError, _json.JSONDecodeError):
+            rp = {}
+        entry = rp.get(region, {"gym": 0, "elite": 0})
+        entry["elite"] = value
+        rp[region] = entry
+        c.execute("UPDATE players SET region_progress = ? WHERE user_id = ?", (_json.dumps(rp), user_id))
         c.commit()
 
 

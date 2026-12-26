@@ -100,9 +100,10 @@ def get_sprite(pokemon_id: int, is_shiny: bool = False):
     return ("url", url)
 
 
-def random_wild_pokemon() -> tuple[dict, int, bool]:
-    """Return (pokemon_info, level, is_shiny)."""
-    pid = random.randint(1, config.MAX_POKEMON_ID)
+def random_wild_pokemon(min_id: int = 1, max_id: int | None = None) -> tuple[dict, int, bool]:
+    """Return (pokemon_info, level, is_shiny) within the given Pokedex ID range."""
+    hi = max_id if max_id is not None else config.MAX_POKEMON_ID
+    pid = random.randint(min_id, hi)
     info = get_pokemon(pid)
     level = random.randint(5, 35)
     is_shiny = random.random() < config.SHINY_CHANCE
