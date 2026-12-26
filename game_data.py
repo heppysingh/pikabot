@@ -738,3 +738,239 @@ def get_region_gyms(region: str) -> list[dict]:
 
 def get_region_elite(region: str) -> list[dict]:
     return {"kanto": KANTO_ELITE_FOUR, "sinnoh": SINNOH_ELITE_FOUR, "kalos": KALOS_ELITE_FOUR}.get(region, KANTO_ELITE_FOUR)
+
+
+# ---------- Rarity, Luck System, Auction & Sell Pricing ----------
+
+# Tier configuration (weights sum to 100.0)
+RARITY_CONFIG = {
+    "common": {
+        "label": "Common",
+        "emoji": "⚪",
+        "weight": 48.0,
+        "base_price": 40,
+        "per_level": 3,
+        "min_bid_inc": 20,
+        "level_range": (8, 22),
+        "xp_mult": 1.00,
+    },
+    "uncommon": {
+        "label": "Uncommon",
+        "emoji": "🟢",
+        "weight": 28.0,
+        "base_price": 90,
+        "per_level": 5,
+        "min_bid_inc": 35,
+        "level_range": (12, 28),
+        "xp_mult": 1.10,
+    },
+    "rare": {
+        "label": "Rare",
+        "emoji": "🔵",
+        "weight": 14.0,
+        "base_price": 200,
+        "per_level": 9,
+        "min_bid_inc": 60,
+        "level_range": (18, 36),
+        "xp_mult": 1.25,
+    },
+    "epic": {
+        "label": "Epic",
+        "emoji": "🟣",
+        "weight": 7.0,
+        "base_price": 450,
+        "per_level": 14,
+        "min_bid_inc": 100,
+        "level_range": (25, 45),
+        "xp_mult": 1.40,
+    },
+    "legendary": {
+        "label": "Legendary",
+        "emoji": "🟡",
+        "weight": 2.5,
+        "base_price": 1200,
+        "per_level": 25,
+        "min_bid_inc": 200,
+        "level_range": (40, 55),
+        "xp_mult": 1.75,
+    },
+    "mythical": {
+        "label": "Mythical",
+        "emoji": "🔴",
+        "weight": 0.5,
+        "base_price": 1800,
+        "per_level": 35,
+        "min_bid_inc": 300,
+        "level_range": (45, 60),
+        "xp_mult": 2.00,
+    },
+}
+
+RARITY_ORDER = ("common", "uncommon", "rare", "epic", "legendary", "mythical")
+
+# Explicit Legendary & Mythical IDs (Gen 1-6)
+LEGENDARY_IDS = {
+    144, 145, 146, 150,                                         # Kanto
+    243, 244, 245, 249, 250,                                    # Johto
+    377, 378, 379, 380, 381, 382, 383, 384,                     # Hoenn
+    480, 481, 482, 483, 484, 485, 486, 487, 488,                # Sinnoh
+    638, 639, 640, 641, 642, 643, 644, 645, 646,                # Unova
+    716, 717, 718,                                              # Kalos
+}
+
+MYTHICAL_IDS = {
+    151,                                                        # Kanto
+    251,                                                        # Johto
+    385, 386,                                                   # Hoenn
+    489, 490, 491, 492, 493,                                    # Sinnoh
+    494, 647, 648, 649,                                         # Unova
+    719, 720, 721,                                              # Kalos
+}
+
+# Curated non-overlapping pools per rarity tier (Kanto, Sinnoh, Kalos + iconic pseudo-legendaries)
+AUCTION_POOLS = {
+    "common": [
+        10, 13, 16, 19, 21, 23, 25, 27, 29, 32, 39, 41, 43, 46, 48, 50, 52, 54,
+        56, 60, 63, 66, 69, 74, 81, 84, 92, 98, 100, 109, 116, 129, 133,
+        396, 399, 401, 403, 412, 415, 420, 427, 431, 433, 434, 436, 440, 447,
+        659, 661, 664, 667, 669, 672, 674, 677, 682, 684, 686, 690, 702, 704, 712, 714,
+    ],
+    "uncommon": [
+        1, 2, 4, 5, 7, 8, 12, 15, 17, 20, 22, 24, 30, 33, 35, 37, 42, 44, 49,
+        53, 55, 58, 61, 64, 67, 70, 72, 77, 79, 86, 88, 93, 96, 104, 111, 118,
+        120, 122, 138, 140, 147,
+        387, 388, 390, 391, 393, 394, 397, 404, 408, 410, 418, 422, 425, 432,
+        435, 443, 444, 449, 451, 453, 456, 459,
+        650, 651, 653, 654, 656, 657, 662, 665, 670, 679, 680, 688, 694, 696, 698, 708, 710,
+    ],
+    "rare": [
+        3, 6, 9, 18, 26, 28, 31, 34, 36, 38, 40, 45, 51, 57, 62, 65, 68, 71,
+        73, 75, 76, 78, 80, 82, 85, 87, 89, 91, 94, 97, 99, 101, 103, 105, 106,
+        107, 110, 112, 113, 114, 115, 117, 119, 121, 123, 124, 125, 126, 127,
+        128, 132, 134, 135, 136, 137, 139, 141, 148,
+        389, 392, 395, 398, 400, 402, 405, 407, 409, 411, 416, 417, 419, 421,
+        423, 424, 426, 428, 429, 430, 437, 441, 442, 448, 452, 454, 455, 457,
+        460, 461, 462, 463, 465, 470, 471, 474, 476, 477, 478, 479,
+        652, 655, 658, 660, 663, 668, 671, 673, 675, 676, 678, 681, 683, 685,
+        687, 689, 691, 692, 693, 695, 700, 701, 703, 705, 707, 709, 711, 713,
+    ],
+    "epic": [
+        59, 130, 131, 142, 143, 149,
+        248, 373, 376,
+        445, 450, 464, 466, 467, 468, 469, 472, 473, 475,
+        635, 697, 699, 706, 715,
+    ],
+    "legendary": [144, 145, 146, 150, 480, 481, 482, 483, 484, 485, 486, 487, 488, 716, 717, 718],
+    "mythical": [151, 489, 490, 491, 492, 493, 719, 720, 721],
+}
+
+# Inverted lookup ensures 100% consistent rarity between auction rolls, /info, /pokedex, and /sell
+_RARITY_BY_ID = {
+    pid: tier
+    for tier, ids in AUCTION_POOLS.items()
+    for pid in ids
+}
+
+
+def get_pokemon_rarity(pokemon_info: dict) -> str:
+    """Return canonical rarity key for a Pokemon dict."""
+    pid = int(pokemon_info.get("id") or pokemon_info.get("pokemon_id") or 0)
+    if pid in MYTHICAL_IDS:
+        return "mythical"
+    if pid in LEGENDARY_IDS:
+        return "legendary"
+    if pid in _RARITY_BY_ID:
+        return _RARITY_BY_ID[pid]
+    # Fallback for species outside AUCTION_POOLS using the 4 stored base stats
+    stat_sum = (
+        int(pokemon_info.get("hp", 50))
+        + int(pokemon_info.get("atk", 50))
+        + int(pokemon_info.get("def", 50))
+        + int(pokemon_info.get("spd", 50))
+    )
+    if stat_sum >= 370:
+        return "epic"
+    if stat_sum >= 310:
+        return "rare"
+    if stat_sum >= 245:
+        return "uncommon"
+    return "common"
+
+
+def get_rarity_label(rarity: str) -> str:
+    cfg = RARITY_CONFIG.get(rarity, RARITY_CONFIG["common"])
+    return f"{cfg['emoji']} {cfg['label']}"
+
+
+def get_auction_start_price(pokemon_info: dict, level: int, is_shiny: bool = False) -> int:
+    """Calculate starting auction price based on rarity, level, and shiny status."""
+    rarity = get_pokemon_rarity(pokemon_info)
+    cfg = RARITY_CONFIG[rarity]
+    lvl = max(1, int(level))
+    raw = cfg["base_price"] + lvl * cfg["per_level"]
+    if is_shiny:
+        raw = int(raw * 2.0)
+    return max(20, int(raw))
+
+
+def get_sell_price(pokemon_info: dict, level: int, is_shiny: bool = False) -> int:
+    """Calculate safe NPC sell payout (50% of auction starting value to prevent exploits)."""
+    start_price = get_auction_start_price(pokemon_info, level, is_shiny=is_shiny)
+    return max(10, int(start_price * 0.5))
+
+
+def get_auction_min_increment(rarity: str, is_shiny: bool = False) -> int:
+    cfg = RARITY_CONFIG.get(rarity, RARITY_CONFIG["common"])
+    inc = cfg["min_bid_inc"]
+    return int(inc * 1.5) if is_shiny else inc
+
+
+def xp_gain_for_catch(opponent_level: int, pokemon_info: dict | None = None) -> int:
+    """Balanced catch XP scaled by the caught Pokemon's level and rarity."""
+    base_xp = xp_gain_for_ko(max(1, int(opponent_level)))
+    if not pokemon_info:
+        return max(10, int(base_xp * 0.85))
+    rarity = get_pokemon_rarity(pokemon_info)
+    mult = RARITY_CONFIG[rarity]["xp_mult"]
+    return max(10, int(base_xp * 0.85 * mult))
+
+
+def roll_auction_rarity(rng=None) -> str:
+    """Roll a rarity tier using configured luck weights."""
+    import random as _random
+    r = (rng or _random).random() * sum(RARITY_CONFIG[t]["weight"] for t in RARITY_ORDER)
+    cumulative = 0.0
+    for tier in RARITY_ORDER:
+        cumulative += RARITY_CONFIG[tier]["weight"]
+        if r <= cumulative:
+            return tier
+    return "common"
+
+
+def roll_auction_pokemon(fetch_fn, shiny_chance: float = 0.03, rng=None) -> dict:
+    """Roll an auction Pokemon matching its luck-determined rarity tier, level, and price."""
+    import random as _random
+    gen = rng or _random
+    rarity = roll_auction_rarity(gen)
+    pool = AUCTION_POOLS[rarity]
+    pid = gen.choice(pool)
+    info = fetch_fn(pid)
+    cfg = RARITY_CONFIG[rarity]
+    lo, hi = cfg["level_range"]
+    level = gen.randint(lo, hi)
+    is_shiny = gen.random() < shiny_chance
+    # Derive canonical rarity from info (matches _RARITY_BY_ID identically)
+    final_rarity = get_pokemon_rarity(info)
+    start_price = get_auction_start_price(info, level, is_shiny=is_shiny)
+    min_inc = get_auction_min_increment(final_rarity, is_shiny=is_shiny)
+    return {
+        "pokemon_id": info["id"],
+        "name": info["name"],
+        "types": info.get("types", ["normal"]),
+        "info": info,
+        "level": level,
+        "is_shiny": is_shiny,
+        "rarity": final_rarity,
+        "start_price": start_price,
+        "min_increment": min_inc,
+    }

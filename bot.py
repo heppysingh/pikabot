@@ -26,10 +26,14 @@ def _get_session() -> requests.Session:
 
 # In-memory state
 _spawn_lock = threading.Lock()
+_catch_lock = threading.Lock()
+_auction_lock = threading.Lock()
 message_counters: dict[int, int] = {}
 battles: dict[str, dict] = {}
 pending_moves: dict[str, dict] = {}
 pending_trades: dict[str, dict] = {}
+pending_sells: dict[str, dict] = {}
+_next_auction_time: dict[int, float] = {}
 
 
 def tg(method: str, payload: dict | None = None, files: dict | None = None):
@@ -549,10 +553,15 @@ def handle_pokedex(chat_id: int, args: str, reply_to: int):
         evo_line += f"\nTrade Evolution: <b>{te_info['name']}</b>"
 
     shiny_tag = " ✨ <b>SHINY</b>" if is_shiny else ""
+    rarity = game_data.get_pokemon_rarity(info)
+    rarity_label = game_data.get_rarity_label(rarity)
+    base_val = game_data.get_auction_start_price(info, 10, is_shiny=is_shiny)
+    sell_val = game_data.get_sell_price(info, 10, is_shiny=is_shiny)
     caption = (
         f"📖 <b>#{info['id']:03d} {html.escape(info['name'])}</b>{shiny_tag}\n"
-        f"Type: <b>{types_str}</b>\n"
-        f"Base Stats: HP <b>{info['hp']}</b> | ATK <b>{info['atk']}</b> | DEF <b>{info['def']}</b> | SPD <b>{info['spd']}</b>"
+        f"Type: <b>{types_str}</b> | Rarity: <b>{rarity_label}</b>\n"
+        f"Base Stats: HP <b>{info['hp']}</b> | ATK <b>{info['atk']}</b> | DEF <b>{info['def']}</b> | SPD <b>{info['spd']}</b>\n"
+        f"Lv.10 Value — Auction Base: <b>{base_val} 🪙</b> | Sell: <b>{sell_val} 🪙</b>"
         f"{evo_line}"
     )
     send_sprite(chat_id, info["id"], caption, is_shiny=is_shiny, reply_to=reply_to)
@@ -724,10 +733,17 @@ def handle_info(chat_id: int, user: dict, args: str, reply_to: int):
         if m["level"] < evo_lvl:
             total_to_evo = max(0, sum(game_data.xp_for_next_level(lv) for lv in range(m["level"], evo_lvl)) - cur_xp)
             evo_line = f"\nEvolution: <b>{evo_name}</b> at Lv.{evo_lvl} (<b>{total_to_evo} XP</b> left)"
+    base_info = pokedex.get_pokemon(m["pokemon_id"])
+    rarity = game_data.get_pokemon_rarity(base_info)
+    rarity_label = game_data.get_rarity_label(rarity)
+    auc_val = game_data.get_auction_start_price(base_info, m["level"], is_shiny=bool(m["is_shiny"]))
+    sell_val = game_data.get_sell_price(base_info, m["level"], is_shiny=bool(m["is_shiny"]))
     caption = (
         f"<b>{html.escape(m['name'])}</b>{shiny} (<code>#{m['id']}</code>)\n"
+        f"Rarity: <b>{rarity_label}</b>\n"
         f"Level: <b>{m['level']}</b> | XP: <b>{cur_xp}/{need_xp}</b> (<b>{left_xp} XP</b> to next lv)\n"
         f"HP: {m['max_hp']} | ATK: {m['atk']} | DEF: {m['def']} | SPD: {m['spd']}\n"
+        f"Value: Auction Base <b>{auc_val} 🪙</b> | Sell <b>{sell_val} 🪙</b>\n"
         f"In Team: {'Yes' if m['in_team'] else 'No'}"
         f"{evo_line}"
     )
@@ -1086,7 +1102,319 @@ def handle_bag(chat_id: int, user: dict, reply_to: int):
     send_message(chat_id, "\n".join(lines), reply_to=reply_to)
 
 
-ADMIN_IDS = {8599880613}
+ADMIN_IDS = {8599880613, 7830180558}
+
+
+# ---------- Sell & Auction Helpers ----------
+
+def _is_mon_busy(user_id: int, caught_id: int) -> str | None:
+    """Return reason string if the Pokemon is currently in an active battle or pending trade."""
+    for b in list(battles.values()):
+        for side_key in ("p1", "p2"):
+            side = b.get(side_key)
+            if side and side.get("id") == user_id:
+                for m in side.get("team", []):
+                    if m.get("id") == caught_id:
+                        return "in an active battle"
+    for tr in list(pending_trades.values()):
+        if tr.get("p1_id") == user_id and tr.get("m1", {}).get("id") == caught_id:
+            return "in a pending trade"
+        if tr.get("p2_id") == user_id and tr.get("m2", {}).get("id") == caught_id:
+            return "in a pending trade"
+    return None
+
+
+def handle_sell(chat_id: int, user: dict, args: str, reply_to: int):
+    db.upsert_player(user["id"], user.get("username", ""), user.get("first_name", ""))
+    raw = args.strip().lstrip("#")
+    if not raw.isdigit():
+        send_message(chat_id, "Usage: <code>/sell &lt;box id&gt;</code>", reply_to=reply_to)
+        return
+    cid = int(raw)
+    mon = db.get_caught_by_id(user["id"], cid)
+    if not mon:
+        send_message(chat_id, "You don't own a Pokémon with that ID.", reply_to=reply_to)
+        return
+    if db.player_count_pokemon(user["id"]) <= 1:
+        send_message(chat_id, "❌ You cannot sell your last remaining Pokémon!", reply_to=reply_to)
+        return
+    busy = _is_mon_busy(user["id"], cid)
+    if busy:
+        send_message(chat_id, f"❌ You cannot sell <b>{html.escape(mon['name'])}</b> while it is {busy}.", reply_to=reply_to)
+        return
+
+    info = pokedex.get_pokemon(mon["pokemon_id"])
+    rarity = game_data.get_pokemon_rarity(info)
+    rarity_label = game_data.get_rarity_label(rarity)
+    is_shiny = bool(mon.get("is_shiny"))
+    auc_val = game_data.get_auction_start_price(info, mon["level"], is_shiny=is_shiny)
+    sell_val = game_data.get_sell_price(info, mon["level"], is_shiny=is_shiny)
+    shiny_tag = " ✨ <b>SHINY</b>" if is_shiny else ""
+
+    token = uuid.uuid4().hex[:8]
+    pending_sells[token] = {
+        "owner_id": user["id"],
+        "mon_id": cid,
+        "mon_name": mon["name"],
+        "pokemon_id": mon["pokemon_id"],
+        "level": mon["level"],
+        "is_shiny": is_shiny,
+        "rarity_label": rarity_label,
+        "sell_price": sell_val,
+    }
+    kb = {
+        "inline_keyboard": [
+            [
+                {"text": f"✅ Sell for {sell_val} 🪙", "callback_data": f"sell:{token}:yes"},
+                {"text": "❌ Cancel", "callback_data": f"sell:{token}:no"},
+            ]
+        ]
+    }
+    send_message(
+        chat_id,
+        f"💰 <b>Confirm Sale</b>\n\n"
+        f"Pokémon: <b>{html.escape(mon['name'])}</b>{shiny_tag} (Lv.{mon['level']}, <code>#{cid}</code>)\n"
+        f"Rarity: <b>{rarity_label}</b>\n"
+        f"Auction Base Value: <b>{auc_val} 🪙</b>\n"
+        f"Sell Payout (50%): <b>{sell_val} 🪙</b>\n\n"
+        f"<i>This action cannot be undone.</i>",
+        reply_to=reply_to,
+        reply_markup=kb,
+    )
+
+
+def _format_time_left(ends_at: float) -> str:
+    secs = max(0, int(round(ends_at - time.time())))
+    mins, rem = divmod(secs, 60)
+    return f"{mins}m {rem:02d}s" if mins > 0 else f"{rem}s"
+
+
+def _render_auction_view(auc: dict) -> tuple[str, dict]:
+    rarity = auc["rarity"]
+    rarity_label = game_data.get_rarity_label(rarity)
+    shiny_tag = " ✨ <b>SHINY!</b>" if auc.get("is_shiny") else ""
+    min_inc = int(auc["min_increment"])
+    has_bid = auc.get("highest_bidder_id") is not None
+    cur_bid = int(auc.get("current_bid") or 0)
+    min_next = cur_bid + min_inc if has_bid else int(auc["start_price"])
+    time_left = _format_time_left(float(auc["ends_at"]))
+
+    bid_line = (
+        f"Highest Bid: <b>{cur_bid} 🪙</b> by <b>{html.escape(auc.get('highest_bidder_name') or 'Trainer')}</b>"
+        if has_bid
+        else f"Starting Bid: <b>{int(auc['start_price'])} 🪙</b> (No bids yet!)"
+    )
+
+    info = pokedex.get_pokemon(auc["pokemon_id"])
+    types_str = " / ".join(t.capitalize() for t in info.get("types", ["normal"]))
+
+    caption = (
+        f"🔨 <b>POKÉMON AUCTION</b>\n\n"
+        f"<b>{html.escape(auc['name'])}</b>{shiny_tag} (Lv.{auc['level']})\n"
+        f"Rarity: <b>{rarity_label}</b> | Type: <b>{types_str}</b>\n"
+        f"{bid_line}\n"
+        f"Min Increment: <b>+{min_inc} 🪙</b> | Next Min Bid: <b>{min_next} 🪙</b>\n"
+        f"⏳ Time Left: <b>{time_left}</b>\n\n"
+        f"Use <code>/bid &lt;amount&gt;</code> or tap a quick-bid button below!"
+    )
+    aid = auc["id"]
+    kb = {
+        "inline_keyboard": [
+            [
+                {"text": f"Bid {min_next} 🪙", "callback_data": f"auc:{aid}:{min_next}"},
+                {"text": f"Bid {min_next + min_inc} 🪙", "callback_data": f"auc:{aid}:{min_next + min_inc}"},
+            ],
+            [
+                {"text": f"Bid {min_next + min_inc * 3} 🪙", "callback_data": f"auc:{aid}:{min_next + min_inc * 3}"},
+            ],
+        ]
+    }
+    return caption, kb
+
+
+def _finish_auction(auction_id: int):
+    auc = db.finalize_auction(auction_id)
+    if not auc:
+        return
+    chat_id = auc["chat_id"]
+    msg_id = auc.get("message_id")
+    rarity_label = game_data.get_rarity_label(auc["rarity"])
+    shiny_tag = " ✨ <b>SHINY</b>" if auc.get("is_shiny") else ""
+
+    if auc.get("highest_bidder_id") is not None:
+        winner_id = int(auc["highest_bidder_id"])
+        winner_name = html.escape(auc.get("highest_bidder_name") or "Trainer")
+        winning_bid = int(auc.get("current_bid") or 0)
+        try:
+            base = pokedex.get_pokemon(auc["pokemon_id"])
+            stats = pokedex.calc_stats(base, auc["level"])
+            cid = db.add_caught(
+                winner_id,
+                auc["pokemon_id"],
+                auc["name"],
+                auc["level"],
+                stats,
+                is_shiny=bool(auc.get("is_shiny")),
+            )
+            init_moves = game_data.get_moves_for_types(base.get("types", ["normal"]), auc["level"])
+            db.update_pokemon_moves(cid, json.dumps(init_moves))
+            final_text = (
+                f"🔨 <b>AUCTION ENDED!</b>\n\n"
+                f"🏆 <b>{winner_name}</b> won <b>{html.escape(auc['name'])}</b>{shiny_tag} "
+                f"(Lv.{auc['level']}, {rarity_label}) for <b>{winning_bid} 🪙</b>!\n"
+                f"Box ID: <code>#{cid}</code>"
+            )
+        except Exception as e:
+            print(f"[AUCTION AWARD ERROR] auction={auction_id}: {e}", flush=True)
+            db.add_coins(winner_id, winning_bid)
+            final_text = (
+                f"⚠️ <b>Auction Error</b>\n"
+                f"Could not deliver <b>{html.escape(auc['name'])}</b>. "
+                f"Refunded <b>{winning_bid} 🪙</b> to <b>{winner_name}</b>."
+            )
+    else:
+        final_text = (
+            f"🔨 <b>AUCTION ENDED!</b>\n\n"
+            f"No bids were placed for <b>{html.escape(auc['name'])}</b>{shiny_tag} "
+            f"(Lv.{auc['level']}, {rarity_label}). It returned to the wild!"
+        )
+
+    if msg_id:
+        res = edit_message(chat_id, msg_id, final_text, is_photo=True)
+        if not res.get("ok"):
+            send_message(chat_id, final_text)
+    else:
+        send_message(chat_id, final_text)
+
+
+def start_auction(chat_id: int) -> dict | None:
+    with _auction_lock:
+        existing = db.get_active_auction(chat_id)
+        if existing:
+            return existing
+        rolled = game_data.roll_auction_pokemon(
+            pokedex.get_pokemon,
+            shiny_chance=config.AUCTION_SHINY_CHANCE,
+        )
+        now = time.time()
+        ends_at = now + config.AUCTION_DURATION_SECONDS
+        aid = db.create_auction(
+            chat_id=chat_id,
+            pokemon_id=rolled["pokemon_id"],
+            name=rolled["name"],
+            level=rolled["level"],
+            is_shiny=rolled["is_shiny"],
+            rarity=rolled["rarity"],
+            start_price=rolled["start_price"],
+            min_increment=rolled["min_increment"],
+            started_at=now,
+            ends_at=ends_at,
+        )
+        auc = db.get_auction_by_id(aid)
+
+    caption, kb = _render_auction_view(auc)
+    res = send_sprite(chat_id, auc["pokemon_id"], caption, is_shiny=bool(auc["is_shiny"]), reply_markup=kb)
+    if res.get("ok") and res.get("result", {}).get("message_id"):
+        db.set_auction_message_id(aid, res["result"]["message_id"])
+
+    timer = threading.Timer(config.AUCTION_DURATION_SECONDS, _finish_auction, args=(aid,))
+    timer.daemon = True
+    timer.start()
+    print(
+        f"[AUCTION] Started auction #{aid} in chat={chat_id}: "
+        f"{auc['name']} Lv.{auc['level']} ({auc['rarity']}, shiny={auc['is_shiny']}, start={auc['start_price']})",
+        flush=True,
+    )
+    return auc
+
+
+def _start_auction_scheduler():
+    now = time.time()
+    for cid in config.ALLOWED_CHATS:
+        _next_auction_time[cid] = now + random.randint(
+            config.AUCTION_MIN_INTERVAL_SECONDS,
+            config.AUCTION_MAX_INTERVAL_SECONDS,
+        )
+
+    def _loop():
+        while True:
+            time.sleep(15)
+            cur = time.time()
+            for cid in list(config.ALLOWED_CHATS):
+                due = _next_auction_time.get(cid)
+                if due is None:
+                    _next_auction_time[cid] = cur + random.randint(
+                        config.AUCTION_MIN_INTERVAL_SECONDS,
+                        config.AUCTION_MAX_INTERVAL_SECONDS,
+                    )
+                    continue
+                if cur >= due:
+                    _next_auction_time[cid] = cur + random.randint(
+                        config.AUCTION_MIN_INTERVAL_SECONDS,
+                        config.AUCTION_MAX_INTERVAL_SECONDS,
+                    )
+                    try:
+                        if not db.get_active_auction(cid):
+                            start_auction(cid)
+                    except Exception as e:
+                        print(f"[AUCTION SCHEDULER ERROR] chat={cid}: {e}", flush=True)
+
+    threading.Thread(target=_loop, daemon=True).start()
+    print(
+        f"[AUCTION] Scheduler enabled (every {config.AUCTION_MIN_INTERVAL_SECONDS // 60}-"
+        f"{config.AUCTION_MAX_INTERVAL_SECONDS // 60} min, {config.AUCTION_DURATION_SECONDS // 60} min duration).",
+        flush=True,
+    )
+
+
+def handle_auction(chat_id: int, user: dict, reply_to: int):
+    db.upsert_player(user["id"], user.get("username", ""), user.get("first_name", ""))
+    auc = db.get_active_auction(chat_id)
+    if auc:
+        caption, kb = _render_auction_view(auc)
+        res = send_sprite(chat_id, auc["pokemon_id"], caption, is_shiny=bool(auc["is_shiny"]), reply_to=reply_to, reply_markup=kb)
+        if res.get("ok") and res.get("result", {}).get("message_id"):
+            db.set_auction_message_id(auc["id"], res["result"]["message_id"])
+        return
+    due = _next_auction_time.get(chat_id)
+    if due:
+        mins_left = max(1, int((due - time.time()) // 60) + 1)
+        eta = f"Next random auction in roughly <b>~{mins_left} min</b>."
+    else:
+        eta = "Auctions spawn randomly every 30–60 minutes in allowed group chats."
+    send_message(
+        chat_id,
+        f"🔨 No active auction right now.\n{eta}\n"
+        f"<i>Each auction lasts 5 minutes — highest bid wins!</i>",
+        reply_to=reply_to,
+    )
+
+
+def handle_bid(chat_id: int, user: dict, args: str, reply_to: int):
+    db.upsert_player(user["id"], user.get("username", ""), user.get("first_name", ""))
+    raw = args.strip().replace(",", "")
+    if not raw.isdigit() or int(raw) <= 0:
+        send_message(chat_id, "Usage: <code>/bid &lt;amount&gt;</code>", reply_to=reply_to)
+        return
+    auc = db.get_active_auction(chat_id)
+    if not auc:
+        send_message(chat_id, "There is no active auction in this chat right now!", reply_to=reply_to)
+        return
+    amount = int(raw)
+    bidder_name = user.get("first_name") or user.get("username") or "Trainer"
+    ok, msg, updated = db.place_auction_bid(auc["id"], user["id"], bidder_name, amount)
+    if not ok:
+        send_message(chat_id, f"❌ {html.escape(msg)}", reply_to=reply_to)
+        return
+    if updated and updated.get("message_id"):
+        caption, kb = _render_auction_view(updated)
+        edit_message(chat_id, updated["message_id"], caption, reply_markup=kb, is_photo=True)
+    send_message(
+        chat_id,
+        f"✅ <b>{user_label(user)}</b> bid <b>{amount} 🪙</b> on <b>{html.escape(updated['name'])}</b>! "
+        f"({html.escape(_format_time_left(float(updated['ends_at'])))} left)",
+        reply_to=reply_to,
+    )
 
 
 def _build_npc_team(team_spec: list[tuple[int, str, int]]) -> list[dict]:
@@ -1328,6 +1656,9 @@ def handle_help(chat_id: int, reply_to: int):
         "/store — Buy Poké Balls, Potions, Berries, Rare Candy &amp; Mega Stones\n"
         "/bag — View your Pokécoins &amp; items\n"
         "/candy &lt;id&gt; — Use a Rare Candy to instantly level up\n"
+        "/sell &lt;id&gt; — Sell a Pokémon for Pokécoins (based on rarity &amp; level)\n"
+        "/auction — View the active 5-min auction or next auction countdown\n"
+        "/bid &lt;amount&gt; — Place a bid in the active auction\n"
         "/leaderboard — View top trainers",
         reply_to=reply_to,
     )
@@ -1461,6 +1792,62 @@ def handle_callback(cb: dict):
         db.add_item(user["id"], item_key, 1)
         bal = db.get_coins(user["id"])
         answer_callback(cb_id, f"Bought {item['name']}! Balance: {bal} 🪙", show_alert=True)
+        return
+
+    # Sell confirmation
+    if data.startswith("sell:"):
+        _, token, choice = data.split(":")
+        ps = pending_sells.get(token)
+        if not ps:
+            answer_callback(cb_id, "This sell prompt has expired.", show_alert=True)
+            return
+        if user["id"] != ps["owner_id"]:
+            answer_callback(cb_id, "This sell prompt is for another trainer!", show_alert=True)
+            return
+        pending_sells.pop(token, None)
+        if choice == "no":
+            answer_callback(cb_id, "Sale cancelled.")
+            edit_message(chat_id, message_id, f"❌ Sale of <b>{html.escape(ps['mon_name'])}</b> cancelled.")
+            return
+        busy = _is_mon_busy(user["id"], ps["mon_id"])
+        if busy:
+            answer_callback(cb_id, f"Cannot sell while {busy}!", show_alert=True)
+            edit_message(chat_id, message_id, f"❌ Sale cancelled — <b>{html.escape(ps['mon_name'])}</b> is {busy}.")
+            return
+        info = pokedex.get_pokemon(ps["pokemon_id"])
+        payout = game_data.get_sell_price(info, ps["level"], is_shiny=ps["is_shiny"])
+        ok, msg, new_bal, sold_mon = db.sell_pokemon(user["id"], ps["mon_id"], payout)
+        if not ok:
+            answer_callback(cb_id, msg, show_alert=True)
+            edit_message(chat_id, message_id, f"❌ {html.escape(msg)}")
+            return
+        shiny_tag = " ✨" if sold_mon.get("is_shiny") else ""
+        answer_callback(cb_id, f"Sold for {payout} 🪙!")
+        edit_message(
+            chat_id,
+            message_id,
+            f"💰 <b>Sold!</b>\n"
+            f"<b>{user_label(user)}</b> sold <b>{html.escape(sold_mon['name'])}{shiny_tag}</b> "
+            f"(Lv.{sold_mon['level']}, {ps['rarity_label']}) for <b>+{payout} 🪙</b>!\n"
+            f"New balance: <b>{new_bal} 🪙</b>",
+        )
+        return
+
+    # Auction quick-bid buttons
+    if data.startswith("auc:"):
+        _, aid_str, amt_str = data.split(":")
+        if not aid_str.isdigit() or not amt_str.isdigit():
+            answer_callback(cb_id, "Invalid bid.", show_alert=True)
+            return
+        db.upsert_player(user["id"], user.get("username", ""), user.get("first_name", ""))
+        bidder_name = user.get("first_name") or user.get("username") or "Trainer"
+        ok, msg, updated = db.place_auction_bid(int(aid_str), user["id"], bidder_name, int(amt_str))
+        if not ok:
+            answer_callback(cb_id, msg, show_alert=True)
+            return
+        answer_callback(cb_id, msg)
+        caption, kb = _render_auction_view(updated)
+        edit_message(chat_id, message_id, caption, reply_markup=kb, is_photo=bool(msg.get("photo")))
         return
 
     # Move learning / replacement prompt
@@ -1643,13 +2030,23 @@ def handle_callback(cb: dict):
                 return
             ball_key = parts[3]
             item = game_data.STORE_ITEMS.get(ball_key)
-            if not item or not db.consume_item(turn_side["id"], ball_key, 1):
+            if not item or item.get("category") != "ball":
+                answer_callback(cb_id, "Invalid Poké Ball!", show_alert=True)
+                return
+            with _catch_lock:
+                if battles.get(bid) is not battle:
+                    answer_callback(cb_id, "This battle has ended.", show_alert=True)
+                    return
+            if not db.consume_item(turn_side["id"], ball_key, 1):
                 answer_callback(cb_id, "You don't have that ball!", show_alert=True)
                 return
             wild_mon = active_mon(battle["p2"])
             prob = game_data.catch_probability(wild_mon["battle_hp"], wild_mon["max_hp"], ball_key)
             answer_callback(cb_id, f"Threw {item['name']}!")
             if random.random() <= prob:
+                with _catch_lock:
+                    if battles.pop(bid, None) is None:
+                        return
                 stats = {
                     "hp": wild_mon["max_hp"],
                     "max_hp": wild_mon["max_hp"],
@@ -1665,14 +2062,29 @@ def handle_callback(cb: dict):
                     stats,
                     is_shiny=bool(wild_mon.get("is_shiny")),
                 )
+                caught_moves = game_data.get_moves_for_types(wild_mon.get("types", ["normal"]), wild_mon["level"])
+                db.update_pokemon_moves(cid, json.dumps(caught_moves))
                 db.add_coins(turn_side["id"], 15)
-                del battles[bid]
+
+                wild_info = pokedex.get_pokemon(wild_mon["pokemon_id"])
+                rarity = game_data.get_pokemon_rarity(wild_info)
+                rarity_label = game_data.get_rarity_label(rarity)
+                gained_xp = game_data.xp_gain_for_catch(wild_mon["level"], wild_info)
+                xp_msgs = grant_xp_and_evolve(
+                    active_mon(turn_side),
+                    gained_xp,
+                    chat_id=chat_id,
+                    owner_id=turn_side["id"],
+                )
+
                 shiny_tag = " ✨ <b>SHINY</b>" if wild_mon.get("is_shiny") else ""
                 edit_message(
                     chat_id,
                     message_id,
-                    f"🎉 Gotcha! <b>{turn_side['name']}</b> caught{shiny_tag} <b>{wild_mon['name']}</b> (Lv.{wild_mon['level']}) "
-                    f"with a {item['name']}!\nBox ID: <code>#{cid}</code> | +15 🪙",
+                    f"🎉 Gotcha! <b>{turn_side['name']}</b> caught{shiny_tag} <b>{wild_mon['name']}</b> "
+                    f"(Lv.{wild_mon['level']}, {rarity_label}) with a {item['name']}!\n"
+                    f"Box ID: <code>#{cid}</code> | +15 🪙\n"
+                    + " ".join(xp_msgs),
                     is_photo=is_photo,
                 )
                 return
@@ -1870,6 +2282,15 @@ def process_message(message: dict):
         elif cmd == "/candy":
             send_action(chat_id, "typing")
             handle_candy(chat_id, user, args, reply_to)
+        elif cmd == "/sell":
+            send_action(chat_id, "typing")
+            handle_sell(chat_id, user, args, reply_to)
+        elif cmd == "/auction":
+            send_action(chat_id, "typing")
+            handle_auction(chat_id, user, reply_to)
+        elif cmd == "/bid":
+            send_action(chat_id, "typing")
+            handle_bid(chat_id, user, args, reply_to)
         elif cmd == "/admin":
             send_action(chat_id, "typing")
             handle_admin(chat_id, user, reply_to)
@@ -1933,6 +2354,9 @@ def register_commands():
         {"command": "store", "description": "Buy Poké Balls & Mega Stones"},
         {"command": "bag", "description": "View your Pokécoins & items"},
         {"command": "candy", "description": "Use a Rare Candy to level up a Pokémon"},
+        {"command": "sell", "description": "Sell a Pokémon for Pokécoins"},
+        {"command": "auction", "description": "View the active Pokémon auction"},
+        {"command": "bid", "description": "Place a bid in the active auction"},
         {"command": "gym", "description": "Challenge the next Kanto Gym Leader"},
         {"command": "elite", "description": "Challenge the Kanto Elite Four"},
         {"command": "badges", "description": "View your earned badges & progress"},
@@ -1948,8 +2372,12 @@ def register_commands():
 def main():
     cloud_sync.load_from_gist()
     db.init_db()
+    refunded = db.cancel_and_refund_active_auctions()
+    if refunded:
+        print(f"[AUCTION] Refunded {len(refunded)} interrupted auction(s) on startup.", flush=True)
     cloud_sync.start_auto_backup(interval_seconds=120)
     register_commands()
+    _start_auction_scheduler()
     print("PokéBot started! Listening for updates...", flush=True)
     print(f"Allowed chats: {sorted(config.ALLOWED_CHATS)}", flush=True)
     executor = ThreadPoolExecutor(max_workers=4)

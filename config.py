@@ -33,6 +33,12 @@ SHINY_CHANCE = 0.02  # 2% chance for a shiny spawn
 MAX_POKEMON_ID = 151  # Gen 1 by default (can increase up to 1025)
 MAX_TEAM_SIZE = 6
 
+# Auction settings
+AUCTION_DURATION_SECONDS = 300       # 5 minutes per auction
+AUCTION_MIN_INTERVAL_SECONDS = 1800  # 30 minutes minimum between auctions
+AUCTION_MAX_INTERVAL_SECONDS = 3600  # 60 minutes maximum between auctions
+AUCTION_SHINY_CHANCE = 0.03          # 3% shiny chance in auctions
+
 # Starter choices for /start
 STARTERS = [
     {"id": 1, "name": "Bulbasaur", "type": "Grass"},
