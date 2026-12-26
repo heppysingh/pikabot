@@ -153,11 +153,11 @@ EVOLUTIONS = {
 
 
 def xp_for_next_level(level: int) -> int:
-    return level * level * 10 + 20
+    return level * 100 + 100
 
 
 def xp_gain_for_ko(opponent_level: int) -> int:
-    return opponent_level * 45 + 60
+    return opponent_level * 40 + 50
 
 
 # Store catalog: item_key -> metadata
