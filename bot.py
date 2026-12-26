@@ -165,9 +165,9 @@ def spawn_wild(chat_id: int):
     hint = info["name"][0] + "_" * (len(info["name"]) - 1)
     caption = (
         f"🌿 A wild Pokémon appeared!{shiny_tag}\n"
-        f"Level: <b>{level}</b>\n"
+        f"Level: <i>Scales to your current gym</i>\n"
         f"Hint: <code>{hint}</code>\n\n"
-        f"Catch it with: <code>/catch &lt;name&gt;</code>"
+        f"Catch it with: <code>/catch &lt;name&gt;</code> (or <code>/c &lt;name&gt;</code>)"
     )
     send_sprite(chat_id, info["id"], caption, is_shiny=is_shiny)
 
@@ -566,7 +566,7 @@ def handle_catch(chat_id: int, user: dict, args: str, reply_to: int):
     ensure_starter(chat_id, user, reply_to=reply_to)
     spawn = db.get_active_spawn(chat_id)
     if not spawn:
-        send_message(chat_id, "There is no wild Pokémon to catch right now! Keep chatting or use /spawn.", reply_to=reply_to)
+        send_message(chat_id, "There is no wild Pokémon to catch right now! Keep chatting or use /wild.", reply_to=reply_to)
         return
 
     guess = args.strip()
@@ -581,16 +581,20 @@ def handle_catch(chat_id: int, user: dict, args: str, reply_to: int):
     db.clear_spawn(chat_id)
     base = pokedex.get_pokemon(spawn["pokemon_id"])
 
-    # Scale caught level to 4-5 levels below the average level of the player's current gym
-    prog = db.get_progress(user["id"])
-    if prog["gym"] < len(game_data.KANTO_GYMS):
-        gym_team = game_data.KANTO_GYMS[prog["gym"]]["team"]
+    # Scale caught level to 4-5 levels below the average level of the player's current gym/region
+    region = db.get_region(user["id"])
+    gyms = game_data.get_region_gyms(region)
+    elites = game_data.get_region_elite(region)
+    prog = db.get_progress(user["id"], region)
+    if prog["gym"] < len(gyms):
+        gym_team = gyms[prog["gym"]]["team"]
         avg_lvl = sum(lvl for _, _, lvl in gym_team) / len(gym_team)
-    elif prog["elite"] < len(game_data.KANTO_ELITE_FOUR):
-        e4_team = game_data.KANTO_ELITE_FOUR[prog["elite"]]["team"]
+    elif prog["elite"] < len(elites):
+        e4_team = elites[prog["elite"]]["team"]
         avg_lvl = sum(lvl for _, _, lvl in e4_team) / len(e4_team)
     else:
-        avg_lvl = spawn["level"] + 5
+        lead = db.get_team(user["id"])
+        avg_lvl = lead[0]["level"] if lead else 10
     catch_level = max(2, round(avg_lvl - random.randint(4, 5)))
 
     stats = pokedex.calc_stats(base, catch_level)
