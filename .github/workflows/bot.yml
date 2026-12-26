@@ -2,6 +2,16 @@ name: Pikamon Telegram bot
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '0 */6 * * *'
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: pikamon-bot
+  cancel-in-progress: false
 
 jobs:
   ssh-bridge:
@@ -11,33 +21,24 @@ jobs:
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
-      # ---------------------------------------------------------
-      # WORKSPACE
-      # ---------------------------------------------------------
-
-
-      # ---------------------------------------------------------
-      # SWAP
-      # ---------------------------------------------------------
-
-
 
       - name: Install dependencies
         run: |
           sudo apt-get update
-
           sudo apt-get install -y \
-            git aria2 ccache python3 python-is-python3 
-
+            git aria2 ccache python3 python-is-python3
           pip install pillow requests
 
-      - name:
+      - name: Run bot
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.HUB_TOKEN }}
         run: |
-          git clone https://github.com/heppysingh/pikabot/  
-          cd pikabot
-          python bot.py 
+          timeout 350m python bot.py || true
 
- 
+      - name: Trigger next runner
+        if: always() && !cancelled()
+        env:
+          GH_TOKEN: ${{ secrets.HUB_TOKEN }}
+        run: |
+          gh workflow run bot.yml --ref "${{ github.ref_name }}"
