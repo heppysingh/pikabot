@@ -157,7 +157,7 @@ def xp_for_next_level(level: int) -> int:
 
 
 def xp_gain_for_ko(opponent_level: int) -> int:
-    return opponent_level * 18 + 15
+    return opponent_level * 45 + 60
 
 
 # Store catalog: item_key -> metadata
