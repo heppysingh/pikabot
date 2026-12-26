@@ -386,7 +386,7 @@ KANTO_ELITE_FOUR = [
     {
         "name": "Lorelei",
         "title": "Elite Four #1",
-        "sprite": "https://play.pokemonshowdown.com/sprites/trainers/lorelei.png",
+        "sprite": "https://play.pokemonshowdown.com/sprites/trainers/lorelei-gen3.png",
         "intro": "Welcome to the Pokémon League! No one can best me when it comes to icy Pokémon!",
         "win": "How dare you! ...You're better than I thought!",
         "lose": "Freezing moves are powerful!",
@@ -406,7 +406,7 @@ KANTO_ELITE_FOUR = [
     {
         "name": "Agatha",
         "title": "Elite Four #3",
-        "sprite": "https://play.pokemonshowdown.com/sprites/trainers/agatha.png",
+        "sprite": "https://play.pokemonshowdown.com/sprites/trainers/agatha-gen3.png",
         "intro": "I am Agatha of the Elite Four! I'll show you how a real Trainer fights!",
         "win": "Oh ho! You're something special, child!",
         "lose": "Heh heh heh... My Ghost Pokémon prevail!",
