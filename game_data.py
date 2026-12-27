@@ -149,6 +149,64 @@ EVOLUTIONS = {
     140: (40, 141),  # Kabuto -> Kabutops
     147: (30, 148),  # Dratini -> Dragonair
     148: (55, 149),  # Dragonair -> Dragonite
+    # Sinnoh evolutions
+    387: (18, 388),  # Turtwig -> Grotle
+    388: (32, 389),  # Grotle -> Torterra
+    390: (14, 391),  # Chimchar -> Monferno
+    391: (36, 392),  # Monferno -> Infernape
+    393: (16, 394),  # Piplup -> Prinplup
+    394: (36, 395),  # Prinplup -> Empoleon
+    396: (14, 397),  # Starly -> Staravia
+    397: (34, 398),  # Staravia -> Staraptor
+    399: (15, 400),  # Bidoof -> Bibarel
+    401: (10, 402),  # Kricketot -> Kricketune
+    403: (15, 404),  # Shinx -> Luxio
+    404: (30, 405),  # Luxio -> Luxray
+    408: (30, 409),  # Cranidos -> Rampardos
+    410: (30, 411),  # Shieldon -> Bastiodon
+    418: (26, 419),  # Buizel -> Floatzel
+    420: (25, 421),  # Cherubi -> Cherrim
+    422: (30, 423),  # Shellos -> Gastrodon
+    425: (28, 426),  # Drifloon -> Drifblim
+    431: (38, 432),  # Glameow -> Purugly
+    434: (34, 435),  # Stunky -> Skuntank
+    436: (33, 437),  # Bronzor -> Bronzong
+    443: (24, 444),  # Gible -> Gabite
+    444: (48, 445),  # Gabite -> Garchomp
+    447: (20, 448),  # Riolu -> Lucario
+    449: (34, 450),  # Hippopotas -> Hippowdon
+    451: (40, 452),  # Skorupi -> Drapion
+    453: (37, 454),  # Croagunk -> Toxicroak
+    456: (31, 457),  # Finneon -> Lumineon
+    459: (40, 460),  # Snover -> Abomasnow
+    # Kalos evolutions
+    650: (16, 651),  # Chespin -> Quilladin
+    651: (36, 652),  # Quilladin -> Chesnaught
+    653: (16, 654),  # Fennekin -> Braixen
+    654: (36, 655),  # Braixen -> Delphox
+    656: (16, 657),  # Froakie -> Frogadier
+    657: (36, 658),  # Frogadier -> Greninja
+    659: (20, 660),  # Bunnelby -> Diggersby
+    661: (17, 662),  # Fletchling -> Fletchinder
+    662: (35, 663),  # Fletchinder -> Talonflame
+    664: (9, 665),   # Scatterbug -> Spewpa
+    665: (12, 666),  # Spewpa -> Vivillon
+    667: (35, 668),  # Litleo -> Pyroar
+    669: (19, 670),  # Flabebe -> Floette
+    672: (32, 673),  # Skiddo -> Gogoat
+    674: (32, 675),  # Pancham -> Pangoro
+    677: (25, 678),  # Espurr -> Meowstic
+    679: (35, 680),  # Honedge -> Doublade
+    686: (30, 687),  # Inkay -> Malamar
+    688: (39, 689),  # Binacle -> Barbaracle
+    690: (48, 691),  # Skrelp -> Dragalge
+    692: (37, 693),  # Clauncher -> Clawitzer
+    696: (39, 697),  # Tyrunt -> Tyrantrum
+    698: (39, 699),  # Amaura -> Aurorus
+    704: (40, 705),  # Goomy -> Sliggoo
+    705: (50, 706),  # Sliggoo -> Goodra
+    712: (37, 713),  # Bergmite -> Avalugg
+    714: (48, 715),  # Noibat -> Noivern
 }
 
 
