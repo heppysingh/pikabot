@@ -1479,7 +1479,20 @@ def _build_npc_team(team_spec: list[tuple[int, str, int]]) -> list[dict]:
 
 def _start_npc_battle(chat_id: int, user: dict, reply_to: int, npc: dict, mode: str, idx: int, region: str = "kanto"):
     ensure_starter(chat_id, user, reply_to=reply_to)
-    t1 = _prepare_battle_team(db.get_team(user["id"]))
+    raw_team = db.get_team(user["id"])
+    if mode == "gym":
+        reg_info = game_data.REGIONS.get(region, game_data.REGIONS["kanto"])
+        min_id, max_id = reg_info["min_id"], reg_info["max_id"]
+        raw_team = [m for m in raw_team if min_id <= m["pokemon_id"] <= max_id]
+        if not raw_team:
+            send_message(
+                chat_id,
+                f"🔒 For <b>{reg_info['name']}</b> Gym battles, you can only use <b>{reg_info['name']}</b> Pokémon "
+                f"(#{min_id}–#{max_id})! Add one to your team with <code>/addteam</code> or catch one in <code>/wild</code>.",
+                reply_to=reply_to,
+            )
+            return
+    t1 = _prepare_battle_team(raw_team)
     if not t1:
         send_message(chat_id, "You have no Pokémon in your team! Use /start or /addteam.", reply_to=reply_to)
         return
