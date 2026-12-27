@@ -443,6 +443,29 @@ REGIONS = {
     "kalos": {"name": "Kalos", "min_id": 650, "max_id": 721},
 }
 
+REGION_PROFESSORS = {
+    "sinnoh": {
+        "name": "Professor Rowan",
+        "sprite": "https://play.pokemonshowdown.com/sprites/trainers/rowan.png",
+        "intro": "Welcome to the Sinnoh region! Choose your new partner Pokémon:",
+        "starters": [
+            {"id": 387, "name": "Turtwig", "type": "Grass"},
+            {"id": 390, "name": "Chimchar", "type": "Fire"},
+            {"id": 393, "name": "Piplup", "type": "Water"},
+        ],
+    },
+    "kalos": {
+        "name": "Professor Sycamore",
+        "sprite": "https://play.pokemonshowdown.com/sprites/trainers/sycamore.png",
+        "intro": "Bonjour! Welcome to the Kalos region! Which starter Pokémon will join you?",
+        "starters": [
+            {"id": 650, "name": "Chespin", "type": "Grass"},
+            {"id": 653, "name": "Fennekin", "type": "Fire"},
+            {"id": 656, "name": "Froakie", "type": "Water"},
+        ],
+    },
+}
+
 SINNOH_GYMS = [
     {
         "name": "Roark",

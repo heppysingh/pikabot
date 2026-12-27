@@ -1629,6 +1629,30 @@ def handle_fly(chat_id: int, user: dict, args: str, reply_to: int):
         f"Wild Pokémon in <code>/wild</code> and gyms in <code>/gym</code> are now from <b>{game_data.REGIONS[target]['name']}</b>!",
         reply_to=reply_to,
     )
+    prof = game_data.REGION_PROFESSORS.get(target)
+    if prof and not db.has_claimed_starter(user["id"], target):
+        buttons = [
+            [{"text": f"{s['name']} ({s['type']})", "callback_data": f"regstarter:{user['id']}:{target}:{s['id']}"}]
+            for s in prof["starters"]
+        ]
+        res = tg(
+            "sendPhoto",
+            {
+                "chat_id": chat_id,
+                "photo": prof["sprite"],
+                "caption": f"<b>{prof['name']}</b>:\n\"{prof['intro']}\"",
+                "parse_mode": "HTML",
+                "reply_to_message_id": reply_to,
+                "reply_markup": {"inline_keyboard": buttons},
+            },
+        )
+        if not res.get("ok"):
+            send_message(
+                chat_id,
+                f"<b>{prof['name']}</b>:\n\"{prof['intro']}\"",
+                reply_to=reply_to,
+                reply_markup={"inline_keyboard": buttons},
+            )
 
 
 def handle_admin(chat_id: int, user: dict, reply_to: int):
@@ -1808,6 +1832,30 @@ def handle_callback(cb: dict):
         return
     chat_id = msg["chat"]["id"]
     message_id = msg["message_id"]
+
+    # Regional starter selection (Sinnoh / Kalos)
+    if data.startswith("regstarter:"):
+        _, owner_id, region, pid = data.split(":")
+        if user["id"] != int(owner_id):
+            answer_callback(cb_id, "This starter selection is for another trainer!", show_alert=True)
+            return
+        if db.has_claimed_starter(user["id"], region):
+            answer_callback(cb_id, f"You already chose your {game_data.REGIONS[region]['name']} starter!", show_alert=True)
+            return
+        base = pokedex.get_pokemon(int(pid))
+        stats = pokedex.calc_stats(base, 5)
+        cid = db.add_caught(user["id"], base["id"], base["name"], 5, stats, is_shiny=False)
+        db.mark_starter_claimed(user["id"], region)
+        answer_callback(cb_id, f"You chose {base['name']}!")
+        edit_message(
+            chat_id,
+            message_id,
+            f"🎉 <b>{user_label(user)}</b> chose <b>{base['name']}</b> (Lv.5, Box ID: <code>#{cid}</code>) "
+            f"as their <b>{game_data.REGIONS[region]['name']}</b> starter!",
+            is_photo=bool(msg.get("photo")),
+        )
+        send_sprite(chat_id, base["id"], f"Welcome to {game_data.REGIONS[region]['name']}, <b>{base['name']}</b>!")
+        return
 
     # Professor Oak gender selection
     if data.startswith("oak_g:"):

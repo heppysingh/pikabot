@@ -416,6 +416,40 @@ def set_gym_progress(user_id: int, value: int, region: str = "kanto"):
         c.commit()
 
 
+def has_claimed_starter(user_id: int, region: str) -> bool:
+    import json as _json
+    with _conn() as c:
+        row = c.execute(
+            "SELECT COALESCE(region_progress, '{}') AS rp FROM players WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()
+        if not row:
+            return False
+        try:
+            rp = _json.loads(row["rp"] or "{}")
+        except (TypeError, _json.JSONDecodeError):
+            rp = {}
+        return bool(rp.get(region, {}).get("starter_claimed"))
+
+
+def mark_starter_claimed(user_id: int, region: str):
+    import json as _json
+    with _conn() as c:
+        row = c.execute(
+            "SELECT COALESCE(region_progress, '{}') AS rp FROM players WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()
+        try:
+            rp = _json.loads(row["rp"] or "{}") if row else {}
+        except (TypeError, _json.JSONDecodeError):
+            rp = {}
+        entry = rp.get(region, {"gym": 0, "elite": 0})
+        entry["starter_claimed"] = True
+        rp[region] = entry
+        c.execute("UPDATE players SET region_progress = ? WHERE user_id = ?", (_json.dumps(rp), user_id))
+        c.commit()
+
+
 def set_elite_progress(user_id: int, value: int, region: str = "kanto"):
     import json as _json
     if region == "kanto":
